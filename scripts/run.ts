@@ -66,7 +66,7 @@ try {
     compose("up", "-d", "--wait", "--wait-timeout", "60");
     process.env.DB_PORT = compose("port", "db", "5432").trim().split(":").at(-1);
   }
-  if (mode === "integration") await run("vitest", "run", "--dir", "tests/integration");
+  if (mode === "integration") await run("vitest", "run", "--dir", "tests/integration", ...args);
   else if (mode === "migrate" || mode === "seed")
     await run("node", "packages/database/src/cli.ts", mode);
   else {

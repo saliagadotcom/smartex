@@ -3,7 +3,6 @@ import { Context, Effect, Exit, Schema } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { HttpApi, HttpApiClient, OpenApi } from "effect/http-api";
 import { expect, test } from "vitest";
-// The root workspace has no @smartex/domain dependency yet; this is the package's public entry.
 import {
   AccessApi,
   AccessStatus,
@@ -14,7 +13,7 @@ import {
   SetupProofRejected,
   SetupRequest,
   SignInRejected,
-} from "../../packages/domain/src/index.ts";
+} from "@smartex/domain";
 
 const parseOptions = Context.getOrUndefined(AccessApi.annotations, HttpApi.ParseOptions);
 
@@ -211,13 +210,7 @@ it.effect("the client rejects unknown or contradictory bodies", () =>
 it.effect("a failure body carrying a diagnostic is not an expected failure", () =>
   Effect.gen(function* () {
     const access = yield* client(503, { _tag: "AccessUnavailable", message: "database down" });
-    const leaked = access.access.status();
-    const exit = yield* Effect.exit(leaked);
-    assert.isTrue(Exit.isFailure(exit));
-    const error = yield* leaked.pipe(
-      Effect.flip,
-      Effect.orElseSucceed(() => ({ _tag: "none" })),
-    );
+    const error = yield* Effect.flip(access.access.status());
     assert.notStrictEqual(error._tag, "AccessUnavailable");
   }),
 );

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { question } from "../../packages/domain/src/index.ts";
+import { question } from "@smartex/domain";
 
 test("trim before validating the message length", () => {
   expect(question("  Hello  ")).toBe("Hello");

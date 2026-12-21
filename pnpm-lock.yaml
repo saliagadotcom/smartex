@@ -20,6 +20,9 @@ importers:
       '@smartex/ai':
         specifier: workspace:*
         version: link:packages/ai
+      '@smartex/domain':
+        specifier: workspace:*
+        version: link:packages/domain
       '@types/node':
         specifier: ^26.0.0
         version: 26.6.12

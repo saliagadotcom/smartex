@@ -71,8 +71,8 @@ test:
 watch:
     vitest --dir tests/unit
 
-integration:
-    node scripts/run.ts integration
+integration *args:
+    node scripts/run.ts integration "$@"
 
 e2e *args:
     node scripts/run.ts e2e "$@"
