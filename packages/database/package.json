@@ -1,0 +1,11 @@
+{
+  "name": "@smartex/database",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@effect/sql-pg": "4.2.1",
+    "@smartex/domain": "workspace:*",
+    "effect": "4.2.1"
+  }
+}

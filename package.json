@@ -1,0 +1,19 @@
+{
+  "name": "smartex",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@playwright/test": "^1.56.1",
+    "@types/node": "^26.0.0",
+    "dependency-cruiser": "18.9.1",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.2.0",
+    "vitest": "^4.0.0"
+  },
+  "engines": {
+    "node": "26.x"
+  },
+  "packageManager": "pnpm@10.30.3"
+}

@@ -1,0 +1,99 @@
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, readFileSync, appendFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { parseEnv } from "node:util";
+import { createServer } from "vite";
+import { start } from "../apps/server/src/index.ts";
+
+const [mode, ...args] = process.argv.slice(2);
+const live = mode === "live";
+const key =
+  live && existsSync(".env")
+    ? parseEnv(readFileSync(".env", "utf8")).FIREWORKS_KEY?.trim()
+    : undefined;
+if (live && !key)
+  throw new Error("Set FIREWORKS_KEY in .env for just e2e-live. Use just e2e for offline testing.");
+const test = live || mode === "e2e" || mode === "integration";
+const project = test ? `smartex-${crypto.randomUUID()}` : "smartex-dev";
+const output = resolve(".test-results", project);
+const compose = (...args: string[]) =>
+  execFileSync(
+    "docker",
+    [
+      "compose",
+      "--progress",
+      "quiet",
+      "--env-file",
+      "/dev/null",
+      "-p",
+      project,
+      "-f",
+      "infra/compose.yaml",
+      ...args,
+    ],
+    { stdio: ["inherit", "pipe", "inherit"], encoding: "utf8" },
+  );
+let api: Awaited<ReturnType<typeof start>> | undefined;
+let web: Awaited<ReturnType<typeof createServer>> | undefined;
+let child: ReturnType<typeof spawn> | undefined;
+const stop = new AbortController();
+for (const signal of ["SIGINT", "SIGTERM"] as const)
+  process.once(signal, () => {
+    stop.abort();
+    child?.kill();
+  });
+async function run(command: string, ...args: string[]) {
+  child = spawn(command, args, { stdio: "inherit" });
+  const [code] = await once(child, "exit");
+  child = undefined;
+  process.exitCode = code ?? 1;
+}
+try {
+  if (test) {
+    mkdirSync(output, { recursive: true });
+    console.log("Diagnostics:", output);
+    for (const level of ["info", "error"] as const) {
+      const log = console[level];
+      console[level] = (...values: unknown[]) => {
+        appendFileSync(`${output}/server.log`, values.join(" ") + "\n");
+        log(...values);
+      };
+    }
+    process.env.RUN_DIR = output;
+  }
+  if (mode !== "web") {
+    compose("up", "-d", "--wait", "--wait-timeout", "60");
+    process.env.DB_PORT = compose("port", "db", "5432").trim().split(":").at(-1);
+  }
+  if (mode === "integration") await run("vitest", "run", "tests/integration");
+  else if (mode === "migrate" || mode === "seed")
+    await run("node", "packages/database/src/cli.ts", mode);
+  else {
+    if (mode !== "web") api = await start(Number(process.env.DB_PORT), test ? 0 : 4100, key);
+    const target = api?.url ?? "http://127.0.0.1:4100";
+    console.info("API", target);
+    if (mode !== "server") {
+      web = await createServer({
+        root: "apps/web",
+        cacheDir: test ? `${output}/vite` : undefined,
+        server: { host: "127.0.0.1", port: 5173, strictPort: !test, proxy: { "/api": target } },
+      });
+      await web.listen();
+      process.env.BASE_URL = web.resolvedUrls!.local[0]!;
+      console.info("Browser", process.env.BASE_URL);
+    }
+    if (test) {
+      process.env.LIVE = live ? "1" : "0";
+      if (live) args.push("--grep", "@live-smoke");
+      await run("playwright", "test", "-c", "tests/e2e/playwright.config.ts", ...args);
+    } else if (!stop.signal.aborted) await once(stop.signal, "abort");
+  }
+} finally {
+  try {
+    await web?.close();
+    await api?.close();
+  } finally {
+    if (test) compose("down", "-v");
+  }
+}

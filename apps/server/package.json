@@ -1,0 +1,11 @@
+{
+  "name": "@smartex/server",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@smartex/ai": "workspace:*",
+    "@smartex/database": "workspace:*",
+    "@smartex/domain": "workspace:*",
+    "effect": "4.2.1"
+  }
+}

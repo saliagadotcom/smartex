@@ -1,0 +1,10 @@
+{
+  "name": "@smartex/ai",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@effect/ai-openai-compat": "4.2.1",
+    "effect": "4.2.1"
+  }
+}

@@ -1,2 +1,7 @@
 /.env
-/spikes/**/node_modules/
+/.env.*
+!/.env.example
+node_modules/
+/.tools/
+/.test-results/
+/apps/web/dist/
