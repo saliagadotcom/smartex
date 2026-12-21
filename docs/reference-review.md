@@ -18,11 +18,9 @@ I ran the pinned components in isolated Chromium fixtures with intercepted reque
 
 Reference paths under `web/src`: `components/ui/sidebar.tsx:27–125`, `hooks/use-mobile.ts:1–17`, `app/(main)/layout.tsx:46–84`, `lib/preferences/preferences-config.ts:68–90`, `lib/preferences/preferences-storage.ts:7–23`, `i18n/index.ts:59–118`, `app/(auth)/setup/page.tsx:24–104` and `app/(auth)/login/page.tsx:45–79`.
 
-## Existing installation compatibility is the costly decision
+## SmartEx starts with an empty database
 
-[ARTEX operations](https://github.com/BaaRai/ARTEX/blob/ab27718c7b7034e0ef833015710c436ef14444fe/docs/OPS.md#L57-L81) describe a whole-installation backup, separate protected key material and forward-only migrations. Rollback uses a pre-upgrade backup and an empty database. The [SmartEx development database](development/05-database.md) offers no equivalent portability contract. A fresh SmartEx schema alone would not establish upgrade compatibility.
-
-**Recommendation:** rehearse a side-by-side migration with synthetic records before fixing the target schema. Keep the original installation untouched. Compare supported record counts, identifiers and values, reject an incompatible version before writes, interrupt and repeat the import, then prove rollback against the original snapshot. Record every omission. Do not treat an import as equivalent to an in-place upgrade without approval. No restore was run in this review.
+The owner chose fresh installations only. SmartEx does not need to read ARTEX backups, import existing records or upgrade an ARTEX installation. Design the schema around the required behavior. SmartEx still needs its own upgrade, backup and recovery plan.
 
 ## Rivet remains a candidate, not a dependency
 
@@ -37,6 +35,6 @@ The SDK evidence concerns Effect 4.2.1, RivetKit 3.1.4 and `@rivet-dev/pi` 0.5.9
 ## Proposed sequence before implementation
 
 1. **Reference review.** Capture the styled first-run, returning-user and unavailable states plus the shared shell at desktop and phone widths. Include a keyboard path, open drawer and changed locale. Compare against the pinned source, with mocks labeled. Resolve intentional differences separately from unknowns.
-2. **Compatibility rehearsal in parallel.** Decide whether existing installs must upgrade in place. Run the disposable migration and rollback comparison above against the agreed contract. Block schema work on missing evidence.
-3. **Architecture review.** Record state ownership, public compatibility requirements, failure semantics and evidence for each runtime choice. Keep unresolved capabilities visible. The general UI and platform studies exclude offensive functionality and cannot establish whole-product parity.
+2. **First-run review in parallel.** Define the expected state of an empty SmartEx database, what setup creates and what must survive a restart. Distinguish an unavailable database from an uninitialized one.
+3. **Architecture review.** Record state ownership, public contracts, failure semantics and evidence for each runtime choice. Keep unresolved capabilities visible. The general UI and platform studies exclude offensive functionality and cannot establish whole-product parity.
 4. **First proposed demonstration, subject to approval.** Start with setup unavailable, recover, complete first use, return to the shared shell, change a local preference and reload. Compare the reference and SmartEx side by side, including narrow layout and errors. Follow the [review checklist](development/08-review.md). This demonstration orders work; it does not set release scope.

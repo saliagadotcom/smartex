@@ -1,6 +1,6 @@
 # SmartEx research plan
 
-**Start with the [findings and proposed sequence](reference-review.md).** The sections below describe the research method. Seven threads covered ten questions. Browser fixtures checked shared controls and first-run states. Integrated visual comparisons and a migration rehearsal remain open.
+**Decision: SmartEx starts fresh.** No ARTEX data import, in-place upgrade or legacy schema compatibility is required. This does not change the user-facing behavior we aim to preserve. See the [findings and proposed sequence](reference-review.md).
 
 **Keep ARTEX’s observable behavior and navigation as the reference. Choose the TypeScript and Effect 4 implementation separately.** Reopen Rivet for evaluation without adopting it. No first milestone or redesign is approved.
 
@@ -23,7 +23,7 @@ Start with one calibration case: **does the sidebar reopen the way the user left
 | Shared interface | What stays on screen between destinations? How do layout, focus, shortcuts and browser history change on mobile? | Annotated reference captures, including overlays, at desktop and phone widths. No redesign. |
 | Setup and access | What does a new installation show versus a returning user? What happens on sign-out, expired access or an unavailable server? | State transitions, expected redirects and checks that protected content stays hidden. |
 | Preferences and accessibility | Which appearance, language and keyboard preferences persist across reload, tabs and devices? | One row per preference with its default, scope, observed write, recovery and unknowns. |
-| Operations and compatibility | Which existing data, settings and public interfaces must remain usable? What does self-hosting require? | Compatibility decisions for fresh install, upgrade, backup, restore and rollback using disposable data. |
+| SmartEx operations | What does a fresh installation need? Which data belongs to the browser or server? | First-run checks and recovery requirements for SmartEx’s own data. |
 
 For each finding record an ID, user goal, starting state, action, visible outcome, persisted result, failure or recovery case, evidence link and verification method. Label evidence **observed**, **fixture**, **source only** or **unknown**. Track SmartEx separately as untested, matches, differs or approved exception. Require a named owner decision for any exception.
 
@@ -34,7 +34,7 @@ For each finding record an ID, user goal, starting state, action, visible outcom
 Review the evidence in three rounds. In each round, record the recommendation, competing option, affected evidence IDs, cost of reversing it and owner decision.
 
 1. Visual fidelity: preserve hierarchy, interaction order, density and responsive behavior. Compare matching states side by side before proposing a change. Separate deliberate differences from rendering noise.
-2. Compatibility: decide whether existing installations must upgrade in place, import into a new installation or start fresh. Inventory data loss and downtime before selecting a storage model. Treat external API compatibility as a separate decision.
+2. State ownership: decide what a new installation initializes, what persists locally and what SmartEx must back up. Treat external API contracts separately from installation migration.
 3. Reliability: identify what must survive a tab closing, a server restart or a node loss. Distinguish work that may safely repeat from work whose outcome is unknown. Establish the required deployment topology and recovery expectations before picking a runtime.
 
 ## 4. Make Rivet earn a specific responsibility
@@ -53,6 +53,6 @@ Only run a comparison if a verified, non-offensive product scenario needs it. Us
 
 ## 5. Approve the first milestone only after review
 
-Bring back the evidence register, open gaps, side-by-side captures, compatibility decisions and a short runtime recommendation. Select the first demonstrable scenario by dependency, uncertainty and user value. A first milestone orders work; it never defines the remaining product scope.
+Bring back the evidence register, open gaps, side-by-side captures, state ownership decisions and a short runtime recommendation. Select the first demonstrable scenario by dependency, uncertainty and user value. A first milestone orders work; it never defines the remaining product scope.
 
 Before implementation, link each proposed task to an approved behavior, a reproducible comparison, a negative case and the [review checklist](development/08-review.md). Leave tasks blocked when their required evidence or decisions are missing. No dependency additions, data migrations or implementation threads follow from this plan alone.
