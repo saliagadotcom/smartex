@@ -1,5 +1,7 @@
 # SmartEx research plan
 
+**Start with the [findings and proposed sequence](reference-review.md).** The sections below describe the research method. Seven threads covered ten questions. Browser fixtures checked shared controls and first-run states. Integrated visual comparisons and a migration rehearsal remain open.
+
 **Keep ARTEX’s observable behavior and navigation as the reference. Choose the TypeScript and Effect 4 implementation separately.** Reopen Rivet for evaluation without adopting it. No first milestone or redesign is approved.
 
 The previous research studied one screen in depth. At [ARTEX ab27718](https://github.com/BaaRai/ARTEX/tree/ab27718c7b7034e0ef833015710c436ef14444fe), Git lists 29 `page.tsx` files and three `layout.tsx` files under `web/src/app`, versus 12 PNGs in `screenshots`. Neither count measures functionality. A page can redirect, expose several states or share behavior with other pages. The [historical studies](research/README.md) cannot establish product coverage.
