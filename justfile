@@ -12,7 +12,7 @@ doctor:
     @npm --version
     @docker compose version
     @docker info --format 'Docker {{ "{{.ServerVersion}}" }}'
-    @test -x .tools/node_modules/.bin/pnpm && pnpm -v || echo 'Local pnpm missing: run just setup'
+    @test -x .tools/node_modules/.bin/pnpm && pnpm -v || echo 'Local pnpm not installed yet; setup installs it'
 
 setup: doctor
     npm install --prefix .tools --no-save --no-fund --no-audit "$(node -p 'require("./package.json").packageManager')"
@@ -63,10 +63,10 @@ fix:
     just fmt
 
 test:
-    vitest run tests/unit
+    vitest run --dir tests/unit
 
 watch:
-    vitest tests/unit
+    vitest --dir tests/unit
 
 integration:
     node scripts/run.ts integration

@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, appendFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseEnv } from "node:util";
 import { createServer } from "vite";
@@ -66,7 +66,7 @@ try {
     compose("up", "-d", "--wait", "--wait-timeout", "60");
     process.env.DB_PORT = compose("port", "db", "5432").trim().split(":").at(-1);
   }
-  if (mode === "integration") await run("vitest", "run", "tests/integration");
+  if (mode === "integration") await run("vitest", "run", "--dir", "tests/integration");
   else if (mode === "migrate" || mode === "seed")
     await run("node", "packages/database/src/cli.ts", mode);
   else {
@@ -85,7 +85,7 @@ try {
     }
     if (test) {
       process.env.LIVE = live ? "1" : "0";
-      if (live) args.push("--grep", "@live-smoke");
+      if (live) args.push("--grep", "@provider-smoke");
       await run("playwright", "test", "-c", "tests/e2e/playwright.config.ts", ...args);
     } else if (!stop.signal.aborted) await once(stop.signal, "abort");
   }
@@ -94,6 +94,9 @@ try {
     await web?.close();
     await api?.close();
   } finally {
-    if (test) compose("down", "-v");
+    if (test) {
+      compose("down", "-v");
+      rmSync(`${output}/vite`, { recursive: true, force: true });
+    }
   }
 }

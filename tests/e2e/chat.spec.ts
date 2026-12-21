@@ -6,30 +6,34 @@ test.beforeEach(async ({ page }) => {
     appendFileSync(`${process.env.RUN_DIR}/browser.log`, `${event.type()}: ${event.text()}\n`),
   );
 });
-test("conversation streams and survives reload", { tag: "@live-smoke" }, async ({ page }, info) => {
-  await page.goto("/");
-  await expect(
-    page.getByText(live ? "Fireworks" : "Local simulator", { exact: true }),
-  ).toBeVisible();
-  const input = page.getByRole("textbox");
-  await expect(input).toBeEditable();
-  await page.screenshot({ path: info.outputPath("start.png") });
-  const text = live ? "Reply with only the word Tuesday." : "When is the review?";
-  await input.fill(text);
-  await input.press("Enter");
-  const reply = page.locator("article").last().locator("p").last();
-  if (!live) {
-    await expect(reply).toHaveText("Message received.");
-    await page.screenshot({ path: info.outputPath("stream.png") });
-  }
-  await expect(input).toBeEditable({ timeout: 35000 });
-  await expect(reply).toHaveText(live ? /Tuesday/i : `Message received. You wrote: ${text}`);
-  const answer = await reply.innerText();
-  await page.reload();
-  await expect(reply).toHaveText(answer);
-  await expect(input).toHaveValue("");
-  await page.screenshot({ path: info.outputPath("reopened.png") });
-});
+test(
+  "conversation streams and survives reload",
+  { tag: "@provider-smoke" },
+  async ({ page }, info) => {
+    await page.goto("/");
+    await expect(
+      page.getByText(live ? "Fireworks" : "Local simulator", { exact: true }),
+    ).toBeVisible();
+    const input = page.getByRole("textbox");
+    await expect(input).toBeEditable();
+    await page.screenshot({ path: info.outputPath("start.png") });
+    const text = live ? "Reply with only the word Tuesday." : "When is the review?";
+    await input.fill(text);
+    await input.press("Enter");
+    const reply = page.locator("article").last().locator("p").last();
+    if (!live) {
+      await expect(reply).toHaveText("Message received.");
+      await page.screenshot({ path: info.outputPath("stream.png") });
+    }
+    await expect(input).toBeEditable({ timeout: 35000 });
+    await expect(reply).toHaveText(live ? /Tuesday/i : `Message received. You wrote: ${text}`);
+    const answer = await reply.innerText();
+    await page.reload();
+    await expect(reply).toHaveText(answer);
+    await expect(input).toHaveValue("");
+    await page.screenshot({ path: info.outputPath("reopened.png") });
+  },
+);
 
 test("failed request keeps the question available", async ({ page }, info) => {
   test.skip(live);
