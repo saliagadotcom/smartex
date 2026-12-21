@@ -7,7 +7,7 @@
 | Stop the development database or follow its logs | `just stop`, `just logs` |
 | Format or apply safe lint fixes and format | `just fmt`, `just fix` |
 | Check formatting, lint, types and boundaries | `just check` |
-| Run one check | `just fmt-check`, `just lint`, `just typecheck`, `just arch` |
+| Run one check | `just fmt-check`, `just lint`, `just typecheck`, `just effect-lint`, `just arch` |
 | Print the dependency graph | `just graph` |
 | Run or watch unit tests | `just test`, `just watch` |
 | Exercise PostgreSQL or the browser | `just integration`, `just e2e`, `just e2e-ui` |

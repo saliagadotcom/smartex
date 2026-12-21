@@ -50,13 +50,16 @@ lint:
 typecheck:
     tsc --noEmit
 
+effect-lint:
+    effect-language-service diagnostics --project tsconfig.json --strict
+
 arch:
     depcruise --config .dependency-cruiser.cjs {{sources}}
 
 graph:
     @depcruise --config .dependency-cruiser.cjs -T mermaid --exclude node_modules {{sources}}
 
-check: fmt-check lint typecheck arch
+check: fmt-check lint typecheck effect-lint arch
 
 fix:
     oxlint --fix {{sources}}
