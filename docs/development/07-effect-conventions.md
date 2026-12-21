@@ -16,13 +16,13 @@ The [Stop experiment](../../spikes/17-effect-conventions/results.md) passed the 
 
 ## Give each resource a release point
 
-The server scope owns connection pools and workers. A turn worker owns the provider stream. A request owns its subscriber, never the turn. Fork into the scope that must outlive the caller and release resources on success, failure and interruption. A browser leaving releases its subscription. Only an explicit Stop requests cancellation of the selected attempt.
+Fork into the scope that owns the work and release resources on success, failure and interruption. For example, a server owns its connection pool while a request borrows a connection. Establish what should survive a disconnect before assigning work to a request or a longer-lived scope.
 
 ## Recover only when the operation is safe to repeat
 
 Represent expected failures as tagged values and translate them at the API boundary. Preserve interruption separately from failure. Let defects surface to diagnostics rather than reporting an empty history or a successful reply.
 
-Set timeouts and bounded retry schedules per operation. Retrying a read or an idempotent finalization can be safe. A provider timeout after dispatch leaves the outcome unknown. Never retry that inference automatically. See [attempt accounting](06-ai.md).
+Set timeouts and bounded retry schedules per operation. Retrying a read or an idempotent finalization can be safe. A provider timeout after dispatch leaves the outcome unknown. Never retry that inference automatically.
 
 Correlate an attempt with a server run ID. Allowlist stage, duration, counts and outcome. Keep prompts, credentials, SQL values and raw causes out of logs and exported traces. The [observability experiment](../research/17-observability.md) explains why trace export needs a separate review.
 

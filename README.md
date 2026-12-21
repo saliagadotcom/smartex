@@ -1,7 +1,7 @@
 # SmartEx
 
-Run `just setup`, then `just verify`. Start the local conversation simulator with `just dev`. No provider credentials required.
+SmartEx is a TypeScript and Effect 4 rewrite of ARTEX. ARTEX defines the expected behavior. The [research plan](docs/plan.md) describes what to verify before choosing an architecture or scheduling implementation.
 
-Start with [getting started](docs/development/01-getting-started.md), the [command list](docs/development/02-commands.md), the [product strategy](docs/strategy/01-product-strategy.md) or the [architecture](docs/architecture/01-application.md).
+Run `just setup`, then `just verify`. `just dev` starts a local simulator for testing the development stack. It needs no provider credentials and does not define the product.
 
-For planned work, see the [implementation roadmap](docs/implementation/01-roadmap.md) and [first conversation milestone](docs/implementation/milestones/01-first-conversation/README.md).
+[Getting started](docs/development/01-getting-started.md) · [Commands](docs/development/02-commands.md) · [Effect conventions](docs/development/07-effect-conventions.md) · [Review](docs/development/08-review.md) · [Historical research](docs/research/README.md)

@@ -13,6 +13,6 @@ Setup installs the pinned pnpm under `.tools`, workspace dependencies from the l
 
 **Persistent development:** `just dev` starts PostgreSQL, applies migrations, then runs the API and Vite. Open the printed browser address, send a question and reload. You should see the same completed reply. Press Ctrl+C, then `just stop` to stop PostgreSQL without losing history.
 
-This is a local development scaffold. It has one shared transcript, a scripted reply per message and no authentication. Keep it on loopback. The [release goals](../strategy/03-v1-scope.md) go further.
+This is a local development scaffold. It has one shared transcript, a scripted reply per message and no authentication. Keep it on loopback. See the [research plan](../plan.md) for product decisions.
 
 [Commands](02-commands.md) · [Testing](03-testing.md) · [Architecture](04-architecture-rules.md) · [Database](05-database.md) · [Troubleshooting](06-troubleshooting.md)

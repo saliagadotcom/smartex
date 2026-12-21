@@ -14,6 +14,6 @@ Apply the task's own acceptance cases first. The following checklist applies to 
 ## Integration and milestone review
 
 - [ ] Independent review resolved. Combined `just verify` and CI pass on the exact integrated commit. A branch-only pass is insufficient.
-- [ ] Demonstrate the [milestone journey](milestones/01-first-conversation/README.md) from a fresh start and repeat its failure case. Verify persisted state and actual provider-start counts independently of what the screen shows.
+- [ ] Repeat the approved reference scenario from a fresh start and after failure. Compare visible results and persisted state separately. Link any intentional difference to its approval.
 - [ ] Update user-facing setup or troubleshooting instructions when behavior changes. Record feedback, deferred cases and which tasks can start next.
 - [ ] Distinguish **scripted verified**, **live verified** and **live unverified**. Without paid approval, finish the scripted review and leave the live task pending. Never infer billing or remote cancellation from local interruption.
