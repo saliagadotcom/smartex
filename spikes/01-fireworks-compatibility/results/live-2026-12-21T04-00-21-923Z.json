@@ -1,0 +1,28 @@
+{
+  "spike": "01-fireworks-compatibility",
+  "mode": "live",
+  "startedAt": "2026-12-21T04:00:21.923Z",
+  "node": "v26.10.0",
+  "endpoint": "https://api.fireworks.ai/inference/v1/chat/completions",
+  "model": "accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast",
+  "maxGeneratedTokens": 512,
+  "liveRequestLimit": 10,
+  "liveRequestsUsed": 10,
+  "runs": [
+    {
+      "provider": "effect-compat",
+      "scenario": "stream",
+      "ok": true,
+      "text": "one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen, eighteen, nineteen, twenty, twenty-one, twenty-two, twenty-three, twenty-four, twenty-five, twenty-six, twenty-seven, twenty-eight, twenty-nine, thirty, thirty-one, thirty-two, thirty-three, thirty-four, thirty-five, thirty-six, thirty-seven, thirty-eight, thirty-nine, forty",
+      "usage": {
+        "input": 35,
+        "output": 98,
+        "total": 133
+      },
+      "finishReason": "stop",
+      "ttftMs": 463,
+      "totalMs": 534,
+      "chunks": 15
+    }
+  ]
+}

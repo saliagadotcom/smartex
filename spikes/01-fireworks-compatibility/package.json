@@ -1,0 +1,26 @@
+{
+  "name": "spike-01-fireworks-compatibility",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Compare direct HTTP, Effect 4 AI and the Rivet/Pi model provider against Fireworks chat completions",
+  "scripts": {
+    "offline": "tsx src/run.ts --offline",
+    "live": "tsx src/run.ts --live",
+    "check": "tsx src/check.ts",
+    "probe:effect-responses": "tsx src/probes/effect-responses.ts",
+    "probe:gate": "tsx src/probes/gate.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.7.0",
+    "@effect/ai-openai": "4.2.1",
+    "@effect/ai-openai-compat": "^4.2.1",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
+  }
+}

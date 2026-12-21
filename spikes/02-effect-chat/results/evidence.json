@@ -1,0 +1,4683 @@
+{
+  "spike": "02-effect-chat",
+  "generatedAt": "2026-12-21T04:18:58.961Z",
+  "versions": {
+    "node": "v26.10.0",
+    "effect": "4.2.1",
+    "sqlite": "4.2.1",
+    "tsx": "4.21.0",
+    "typescript": "5.9.3"
+  },
+  "lineCounts": {
+    "application": 508,
+    "fixture": 189,
+    "entry": 54,
+    "driver": 445
+  },
+  "passes": [
+    {
+      "pass": 1,
+      "startedAt": "2026-12-21T04:18:43.121Z",
+      "arms": {
+        "chat": {
+          "cases": {
+            "A": {
+              "arm": "chat",
+              "case": "A",
+              "durationMs": 545,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "prefix",
+                "ms": 17,
+                "text": "Tuesday"
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 17,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 12,
+                  "arm": "chat",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": []
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 12,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 17,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 17,
+                  "call": 2,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 17,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 18,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "answer",
+                  "ms": 30,
+                  "case": "A",
+                  "prefix": "Tuesday",
+                  "display": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday at seven."
+                    }
+                  ],
+                  "turns": [],
+                  "attempts": 0
+                }
+              ]
+            },
+            "B": {
+              "arm": "chat",
+              "case": "B",
+              "durationMs": 573,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "reader.detached",
+                "ms": 18,
+                "text": null
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 18,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 12,
+                  "arm": "chat",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": []
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 13,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 18,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 18,
+                  "call": 2,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 18,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 18,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 30,
+                  "name": "second",
+                  "readers": 1
+                },
+                {
+                  "event": "reader.final",
+                  "ms": 31,
+                  "name": "second",
+                  "text": "Tuesday at seven.",
+                  "status": "complete"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 31,
+                  "name": "second",
+                  "readers": 0
+                },
+                {
+                  "event": "answer",
+                  "ms": 31,
+                  "case": "B",
+                  "first": "Tuesday",
+                  "detachedAt": 0,
+                  "reader2": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "display": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday at seven."
+                    }
+                  ],
+                  "turns": [],
+                  "attempts": 0
+                }
+              ]
+            },
+            "C": {
+              "arm": "chat",
+              "case": "C",
+              "durationMs": 674,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "stopped",
+                "ms": 20,
+                "text": "Tuesday"
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 11,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 17,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 182,
+                  "call": 3,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    },
+                    {
+                      "role": "user",
+                      "text": "Still there?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 11,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 13,
+                  "arm": "chat",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": []
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 14,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 17,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 17,
+                  "call": 2,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 18,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 18,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "provider.cancelled",
+                  "ms": 20,
+                  "call": 2
+                },
+                {
+                  "event": "stopped",
+                  "ms": 20,
+                  "case": "C",
+                  "prefix": "Tuesday",
+                  "display": {
+                    "text": "Tuesday",
+                    "status": "stopped"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    }
+                  ],
+                  "turns": [],
+                  "attempts": 0
+                },
+                {
+                  "event": "afterRelease",
+                  "ms": 181,
+                  "text": "Tuesday",
+                  "status": "stopped"
+                },
+                {
+                  "event": "reopened",
+                  "ms": 182,
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    }
+                  ],
+                  "turns": [],
+                  "attempts": 0
+                },
+                {
+                  "event": "model.call",
+                  "ms": 182,
+                  "call": 3,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    },
+                    {
+                      "role": "user",
+                      "text": "Still there?"
+                    }
+                  ]
+                },
+                {
+                  "event": "followUp",
+                  "ms": 183,
+                  "answer": "Yes.",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    },
+                    {
+                      "role": "user",
+                      "text": "Still there?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Yes."
+                    }
+                  ],
+                  "turns": []
+                }
+              ]
+            },
+            "E": {
+              "arm": "chat",
+              "case": "E",
+              "durationMs": 537,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "prefix",
+                "ms": 16,
+                "text": "Tuesday"
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 8,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 2,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "What is the title?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 15,
+                  "call": 3,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 8,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 10,
+                  "arm": "chat",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": []
+                },
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 2,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "What is the title?"
+                    }
+                  ]
+                },
+                {
+                  "event": "branch",
+                  "ms": 11,
+                  "answer": "Side: The Glass Orchard.",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "What is the title?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Side: The Glass Orchard."
+                    }
+                  ]
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 11,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 15,
+                  "call": 3,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 15,
+                  "call": 3,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 16,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 16,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "answer",
+                  "ms": 28,
+                  "case": "E",
+                  "prefix": "Tuesday",
+                  "display": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday at seven."
+                    }
+                  ],
+                  "turns": [],
+                  "attempts": 0
+                }
+              ]
+            },
+            "D": {
+              "arm": "chat",
+              "case": "D",
+              "start": {
+                "durationMs": 557,
+                "exit": {
+                  "code": null,
+                  "signal": "SIGKILL"
+                },
+                "before": {
+                  "tables": [
+                    "effect_persistence"
+                  ],
+                  "rows": [
+                    {
+                      "store": "bookclub",
+                      "id": "bookclub-1",
+                      "bytes": 255
+                    }
+                  ],
+                  "hasSeedPrompt": true,
+                  "hasSeedAnswer": true,
+                  "hasMeetingPrompt": false,
+                  "hasPrefix": false,
+                  "value": "{\"content\":[{\"options\":{\"effect/ai/Chat/Persisted\":{\"messageId\":\"id_ELjBxVzIQplEWBYF\"}},\"role\":\"user\",\"content\":\"Which book?\"},{\"options\":{\"effect/ai/Chat/Persisted\":{\"messageId\":\"id_ELjBxVzIQplEWBYF\"}},\"role\":\"assistant\",\"content\":\"The Glass Orchard.\"}]}"
+                },
+                "modelCalls": [
+                  {
+                    "event": "model.call",
+                    "ms": 10,
+                    "call": 1,
+                    "kind": "generate",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      }
+                    ]
+                  },
+                  {
+                    "event": "model.call",
+                    "ms": 16,
+                    "call": 2,
+                    "kind": "stream",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      },
+                      {
+                        "role": "user",
+                        "text": "When is the club meeting?"
+                      }
+                    ]
+                  }
+                ],
+                "events": [
+                  {
+                    "event": "model.call",
+                    "ms": 10,
+                    "call": 1,
+                    "kind": "generate",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      }
+                    ]
+                  },
+                  {
+                    "event": "seeded",
+                    "ms": 12,
+                    "arm": "chat",
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      }
+                    ],
+                    "turns": []
+                  },
+                  {
+                    "event": "reader.attached",
+                    "ms": 13,
+                    "name": "first",
+                    "readers": 1
+                  },
+                  {
+                    "event": "model.call",
+                    "ms": 16,
+                    "call": 2,
+                    "kind": "stream",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      },
+                      {
+                        "role": "user",
+                        "text": "When is the club meeting?"
+                      }
+                    ]
+                  },
+                  {
+                    "event": "blocked",
+                    "ms": 16,
+                    "call": 2,
+                    "prefix": "Tuesday"
+                  },
+                  {
+                    "event": "prefix",
+                    "ms": 17,
+                    "name": "first",
+                    "text": "Tuesday"
+                  },
+                  {
+                    "event": "reader.detached",
+                    "ms": 17,
+                    "name": "first",
+                    "readers": 0
+                  },
+                  {
+                    "event": "blocked",
+                    "ms": 17,
+                    "prefix": "Tuesday",
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      }
+                    ],
+                    "turns": [],
+                    "attempts": 0
+                  }
+                ]
+              },
+              "reopen": {
+                "durationMs": 516,
+                "exit": {
+                  "code": 0,
+                  "signal": null
+                },
+                "events": [
+                  {
+                    "event": "reopened",
+                    "ms": 7,
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      }
+                    ],
+                    "turns": [],
+                    "attempts": 0
+                  }
+                ]
+              },
+              "verify": {
+                "durationMs": 558,
+                "exit": {
+                  "code": 0,
+                  "signal": null
+                },
+                "events": [
+                  {
+                    "event": "verified",
+                    "ms": 9,
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      }
+                    ],
+                    "turns": [],
+                    "attempts": 0
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "app": {
+          "cases": {
+            "A": {
+              "arm": "app",
+              "case": "A",
+              "durationMs": 518,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "prefix",
+                "ms": 16,
+                "text": "Tuesday"
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 9,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 15,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 9,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 11,
+                  "arm": "app",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ]
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 12,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 15,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 15,
+                  "call": 2,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 16,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 17,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "answer",
+                  "ms": 28,
+                  "case": "A",
+                  "prefix": "Tuesday",
+                  "display": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday at seven."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "meeting",
+                      "prompt": "When is the club meeting?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ],
+                  "attempts": 2
+                }
+              ]
+            },
+            "B": {
+              "arm": "app",
+              "case": "B",
+              "durationMs": 575,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "reader.detached",
+                "ms": 19,
+                "text": null
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 17,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 12,
+                  "arm": "app",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ]
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 13,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 17,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 17,
+                  "call": 2,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 19,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 19,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 31,
+                  "name": "second",
+                  "readers": 1
+                },
+                {
+                  "event": "reader.final",
+                  "ms": 31,
+                  "name": "second",
+                  "text": "Tuesday at seven.",
+                  "status": "complete"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 31,
+                  "name": "second",
+                  "readers": 0
+                },
+                {
+                  "event": "answer",
+                  "ms": 31,
+                  "case": "B",
+                  "first": "Tuesday",
+                  "detachedAt": 0,
+                  "reader2": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "display": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday at seven."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "meeting",
+                      "prompt": "When is the club meeting?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ],
+                  "attempts": 2
+                }
+              ]
+            },
+            "C": {
+              "arm": "app",
+              "case": "C",
+              "durationMs": 673,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "stopped",
+                "ms": 18,
+                "text": "Tuesday"
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 9,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 15,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 183,
+                  "call": 3,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    },
+                    {
+                      "role": "user",
+                      "text": "Still there?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 9,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 11,
+                  "arm": "app",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ]
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 12,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 15,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 15,
+                  "call": 2,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 16,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 17,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "provider.cancelled",
+                  "ms": 17,
+                  "call": 2
+                },
+                {
+                  "event": "stopped",
+                  "ms": 18,
+                  "case": "C",
+                  "prefix": "Tuesday",
+                  "display": {
+                    "text": "Tuesday",
+                    "status": "stopped"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "meeting",
+                      "prompt": "When is the club meeting?",
+                      "status": "stopped",
+                      "providerAttempts": 1
+                    }
+                  ],
+                  "attempts": 2
+                },
+                {
+                  "event": "afterRelease",
+                  "ms": 181,
+                  "text": "Tuesday",
+                  "status": "stopped"
+                },
+                {
+                  "event": "reopened",
+                  "ms": 182,
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "meeting",
+                      "prompt": "When is the club meeting?",
+                      "status": "stopped",
+                      "providerAttempts": 1
+                    }
+                  ],
+                  "attempts": 2
+                },
+                {
+                  "event": "model.call",
+                  "ms": 183,
+                  "call": 3,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    },
+                    {
+                      "role": "user",
+                      "text": "Still there?"
+                    }
+                  ]
+                },
+                {
+                  "event": "followUp",
+                  "ms": 183,
+                  "answer": "Yes.",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    },
+                    {
+                      "role": "user",
+                      "text": "Still there?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Yes."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "meeting",
+                      "prompt": "When is the club meeting?",
+                      "status": "stopped",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "followup",
+                      "prompt": "Still there?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ]
+                }
+              ]
+            },
+            "E": {
+              "arm": "app",
+              "case": "E",
+              "durationMs": 552,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "prefix",
+                "ms": 18,
+                "text": "Tuesday"
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 7,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 9,
+                  "call": 2,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "What is the title?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 12,
+                  "call": 3,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 7,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 9,
+                  "arm": "app",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 9,
+                  "call": 2,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "What is the title?"
+                    }
+                  ]
+                },
+                {
+                  "event": "branch",
+                  "ms": 9,
+                  "answer": "Side: The Glass Orchard.",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "What is the title?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Side: The Glass Orchard."
+                    }
+                  ]
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 10,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 12,
+                  "call": 3,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 12,
+                  "call": 3,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 18,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 18,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "answer",
+                  "ms": 24,
+                  "case": "E",
+                  "prefix": "Tuesday",
+                  "display": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday at seven."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "meeting",
+                      "prompt": "When is the club meeting?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ],
+                  "attempts": 2
+                }
+              ]
+            },
+            "D": {
+              "arm": "app",
+              "case": "D",
+              "start": {
+                "durationMs": 544,
+                "exit": {
+                  "code": null,
+                  "signal": "SIGKILL"
+                },
+                "before": {
+                  "tables": [
+                    "message",
+                    "turn"
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "meeting",
+                      "prompt": "When is the club meeting?",
+                      "status": "streaming",
+                      "providerAttempts": 1
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "turnId": "meeting",
+                      "seq": 0,
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "turnId": "meeting",
+                      "seq": 1,
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    },
+                    {
+                      "turnId": "seed",
+                      "seq": 0,
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "turnId": "seed",
+                      "seq": 1,
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "meeting": {
+                    "id": "meeting",
+                    "prompt": "When is the club meeting?",
+                    "status": "streaming",
+                    "providerAttempts": 1
+                  },
+                  "meetingAssistant": "Tuesday"
+                },
+                "modelCalls": [
+                  {
+                    "event": "model.call",
+                    "ms": 9,
+                    "call": 1,
+                    "kind": "generate",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      }
+                    ]
+                  },
+                  {
+                    "event": "model.call",
+                    "ms": 17,
+                    "call": 2,
+                    "kind": "stream",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      },
+                      {
+                        "role": "user",
+                        "text": "When is the club meeting?"
+                      }
+                    ]
+                  }
+                ],
+                "events": [
+                  {
+                    "event": "model.call",
+                    "ms": 9,
+                    "call": 1,
+                    "kind": "generate",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      }
+                    ]
+                  },
+                  {
+                    "event": "seeded",
+                    "ms": 11,
+                    "arm": "app",
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      }
+                    ],
+                    "turns": [
+                      {
+                        "id": "seed",
+                        "prompt": "Which book?",
+                        "status": "complete",
+                        "providerAttempts": 1
+                      }
+                    ]
+                  },
+                  {
+                    "event": "reader.attached",
+                    "ms": 12,
+                    "name": "first",
+                    "readers": 1
+                  },
+                  {
+                    "event": "model.call",
+                    "ms": 17,
+                    "call": 2,
+                    "kind": "stream",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      },
+                      {
+                        "role": "user",
+                        "text": "When is the club meeting?"
+                      }
+                    ]
+                  },
+                  {
+                    "event": "blocked",
+                    "ms": 17,
+                    "call": 2,
+                    "prefix": "Tuesday"
+                  },
+                  {
+                    "event": "prefix",
+                    "ms": 18,
+                    "name": "first",
+                    "text": "Tuesday"
+                  },
+                  {
+                    "event": "reader.detached",
+                    "ms": 18,
+                    "name": "first",
+                    "readers": 0
+                  },
+                  {
+                    "event": "blocked",
+                    "ms": 18,
+                    "prefix": "Tuesday",
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      }
+                    ],
+                    "turns": [
+                      {
+                        "id": "seed",
+                        "prompt": "Which book?",
+                        "status": "complete",
+                        "providerAttempts": 1
+                      },
+                      {
+                        "id": "meeting",
+                        "prompt": "When is the club meeting?",
+                        "status": "streaming",
+                        "providerAttempts": 1
+                      }
+                    ],
+                    "attempts": 2
+                  }
+                ]
+              },
+              "reopen": {
+                "durationMs": 514,
+                "exit": {
+                  "code": 0,
+                  "signal": null
+                },
+                "events": [
+                  {
+                    "event": "reopened",
+                    "ms": 7,
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      },
+                      {
+                        "role": "user",
+                        "text": "When is the club meeting?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "Tuesday"
+                      }
+                    ],
+                    "turns": [
+                      {
+                        "id": "seed",
+                        "prompt": "Which book?",
+                        "status": "complete",
+                        "providerAttempts": 1
+                      },
+                      {
+                        "id": "meeting",
+                        "prompt": "When is the club meeting?",
+                        "status": "interrupted",
+                        "providerAttempts": 1
+                      }
+                    ],
+                    "attempts": 2
+                  }
+                ]
+              },
+              "verify": {
+                "durationMs": 540,
+                "exit": {
+                  "code": 0,
+                  "signal": null
+                },
+                "events": [
+                  {
+                    "event": "verified",
+                    "ms": 7,
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      },
+                      {
+                        "role": "user",
+                        "text": "When is the club meeting?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "Tuesday"
+                      }
+                    ],
+                    "turns": [
+                      {
+                        "id": "seed",
+                        "prompt": "Which book?",
+                        "status": "complete",
+                        "providerAttempts": 1
+                      },
+                      {
+                        "id": "meeting",
+                        "prompt": "When is the club meeting?",
+                        "status": "interrupted",
+                        "providerAttempts": 1
+                      }
+                    ],
+                    "attempts": 2
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "finishedAt": "2026-12-21T04:18:51.008Z",
+      "durationMs": 7886,
+      "contracts": [
+        {
+          "arm": "chat",
+          "case": "A",
+          "verdict": "pass",
+          "reason": "one ordered answer and one provider request"
+        },
+        {
+          "arm": "chat",
+          "case": "B",
+          "verdict": "pass",
+          "reason": "generation outlived the reader and no second request was sent"
+        },
+        {
+          "arm": "chat",
+          "case": "C",
+          "verdict": "fail",
+          "reason": "partial text survives, but Chat persists no stopped label"
+        },
+        {
+          "arm": "chat",
+          "case": "E",
+          "verdict": "pass",
+          "reason": "branch saw the seed; main input and history excluded the side exchange"
+        },
+        {
+          "arm": "chat",
+          "case": "D",
+          "verdict": "fail",
+          "reason": "process kill silently loses the meeting question and the prefix; no label, no replay"
+        },
+        {
+          "arm": "app",
+          "case": "A",
+          "verdict": "pass",
+          "reason": "one ordered answer and one provider request"
+        },
+        {
+          "arm": "app",
+          "case": "B",
+          "verdict": "pass",
+          "reason": "generation outlived the reader and no second request was sent"
+        },
+        {
+          "arm": "app",
+          "case": "C",
+          "verdict": "pass",
+          "reason": "partial is labeled stopped and the next turn is usable"
+        },
+        {
+          "arm": "app",
+          "case": "E",
+          "verdict": "pass",
+          "reason": "branch saw the seed; main input and history excluded the side exchange"
+        },
+        {
+          "arm": "app",
+          "case": "D",
+          "verdict": "pass",
+          "reason": "labeled interruption with the prefix preserved; no replay and a second reopen changed nothing"
+        }
+      ]
+    },
+    {
+      "pass": 2,
+      "startedAt": "2026-12-21T04:18:51.010Z",
+      "arms": {
+        "chat": {
+          "cases": {
+            "A": {
+              "arm": "chat",
+              "case": "A",
+              "durationMs": 527,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "prefix",
+                "ms": 15,
+                "text": "Tuesday"
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 8,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 15,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 8,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 10,
+                  "arm": "chat",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": []
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 10,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 15,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 15,
+                  "call": 2,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 15,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 15,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "answer",
+                  "ms": 27,
+                  "case": "A",
+                  "prefix": "Tuesday",
+                  "display": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday at seven."
+                    }
+                  ],
+                  "turns": [],
+                  "attempts": 0
+                }
+              ]
+            },
+            "B": {
+              "arm": "chat",
+              "case": "B",
+              "durationMs": 581,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "reader.detached",
+                "ms": 17,
+                "text": null
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 9,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 16,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 9,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 12,
+                  "arm": "chat",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": []
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 12,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 16,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 16,
+                  "call": 2,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 17,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 17,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 29,
+                  "name": "second",
+                  "readers": 1
+                },
+                {
+                  "event": "reader.final",
+                  "ms": 29,
+                  "name": "second",
+                  "text": "Tuesday at seven.",
+                  "status": "complete"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 29,
+                  "name": "second",
+                  "readers": 0
+                },
+                {
+                  "event": "answer",
+                  "ms": 29,
+                  "case": "B",
+                  "first": "Tuesday",
+                  "detachedAt": 0,
+                  "reader2": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "display": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday at seven."
+                    }
+                  ],
+                  "turns": [],
+                  "attempts": 0
+                }
+              ]
+            },
+            "C": {
+              "arm": "chat",
+              "case": "C",
+              "durationMs": 681,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "stopped",
+                "ms": 22,
+                "text": "Tuesday"
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 16,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 184,
+                  "call": 3,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    },
+                    {
+                      "role": "user",
+                      "text": "Still there?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 12,
+                  "arm": "chat",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": []
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 13,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 16,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 16,
+                  "call": 2,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 20,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 20,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "provider.cancelled",
+                  "ms": 22,
+                  "call": 2
+                },
+                {
+                  "event": "stopped",
+                  "ms": 22,
+                  "case": "C",
+                  "prefix": "Tuesday",
+                  "display": {
+                    "text": "Tuesday",
+                    "status": "stopped"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    }
+                  ],
+                  "turns": [],
+                  "attempts": 0
+                },
+                {
+                  "event": "afterRelease",
+                  "ms": 183,
+                  "text": "Tuesday",
+                  "status": "stopped"
+                },
+                {
+                  "event": "reopened",
+                  "ms": 184,
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    }
+                  ],
+                  "turns": [],
+                  "attempts": 0
+                },
+                {
+                  "event": "model.call",
+                  "ms": 184,
+                  "call": 3,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    },
+                    {
+                      "role": "user",
+                      "text": "Still there?"
+                    }
+                  ]
+                },
+                {
+                  "event": "followUp",
+                  "ms": 185,
+                  "answer": "Yes.",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    },
+                    {
+                      "role": "user",
+                      "text": "Still there?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Yes."
+                    }
+                  ],
+                  "turns": []
+                }
+              ]
+            },
+            "E": {
+              "arm": "chat",
+              "case": "E",
+              "durationMs": 568,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "prefix",
+                "ms": 19,
+                "text": "Tuesday"
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 8,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 11,
+                  "call": 2,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "What is the title?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 14,
+                  "call": 3,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 8,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 10,
+                  "arm": "chat",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": []
+                },
+                {
+                  "event": "model.call",
+                  "ms": 11,
+                  "call": 2,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "What is the title?"
+                    }
+                  ]
+                },
+                {
+                  "event": "branch",
+                  "ms": 11,
+                  "answer": "Side: The Glass Orchard.",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "What is the title?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Side: The Glass Orchard."
+                    }
+                  ]
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 11,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 14,
+                  "call": 3,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 14,
+                  "call": 3,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 19,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 19,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "answer",
+                  "ms": 27,
+                  "case": "E",
+                  "prefix": "Tuesday",
+                  "display": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday at seven."
+                    }
+                  ],
+                  "turns": [],
+                  "attempts": 0
+                }
+              ]
+            },
+            "D": {
+              "arm": "chat",
+              "case": "D",
+              "start": {
+                "durationMs": 538,
+                "exit": {
+                  "code": null,
+                  "signal": "SIGKILL"
+                },
+                "before": {
+                  "tables": [
+                    "effect_persistence"
+                  ],
+                  "rows": [
+                    {
+                      "store": "bookclub",
+                      "id": "bookclub-1",
+                      "bytes": 255
+                    }
+                  ],
+                  "hasSeedPrompt": true,
+                  "hasSeedAnswer": true,
+                  "hasMeetingPrompt": false,
+                  "hasPrefix": false,
+                  "value": "{\"content\":[{\"options\":{\"effect/ai/Chat/Persisted\":{\"messageId\":\"id_5E8LliRZUGD7iV0R\"}},\"role\":\"user\",\"content\":\"Which book?\"},{\"options\":{\"effect/ai/Chat/Persisted\":{\"messageId\":\"id_5E8LliRZUGD7iV0R\"}},\"role\":\"assistant\",\"content\":\"The Glass Orchard.\"}]}"
+                },
+                "modelCalls": [
+                  {
+                    "event": "model.call",
+                    "ms": 8,
+                    "call": 1,
+                    "kind": "generate",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      }
+                    ]
+                  },
+                  {
+                    "event": "model.call",
+                    "ms": 14,
+                    "call": 2,
+                    "kind": "stream",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      },
+                      {
+                        "role": "user",
+                        "text": "When is the club meeting?"
+                      }
+                    ]
+                  }
+                ],
+                "events": [
+                  {
+                    "event": "model.call",
+                    "ms": 8,
+                    "call": 1,
+                    "kind": "generate",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      }
+                    ]
+                  },
+                  {
+                    "event": "seeded",
+                    "ms": 11,
+                    "arm": "chat",
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      }
+                    ],
+                    "turns": []
+                  },
+                  {
+                    "event": "reader.attached",
+                    "ms": 11,
+                    "name": "first",
+                    "readers": 1
+                  },
+                  {
+                    "event": "model.call",
+                    "ms": 14,
+                    "call": 2,
+                    "kind": "stream",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      },
+                      {
+                        "role": "user",
+                        "text": "When is the club meeting?"
+                      }
+                    ]
+                  },
+                  {
+                    "event": "blocked",
+                    "ms": 14,
+                    "call": 2,
+                    "prefix": "Tuesday"
+                  },
+                  {
+                    "event": "prefix",
+                    "ms": 15,
+                    "name": "first",
+                    "text": "Tuesday"
+                  },
+                  {
+                    "event": "reader.detached",
+                    "ms": 15,
+                    "name": "first",
+                    "readers": 0
+                  },
+                  {
+                    "event": "blocked",
+                    "ms": 16,
+                    "prefix": "Tuesday",
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      }
+                    ],
+                    "turns": [],
+                    "attempts": 0
+                  }
+                ]
+              },
+              "reopen": {
+                "durationMs": 522,
+                "exit": {
+                  "code": 0,
+                  "signal": null
+                },
+                "events": [
+                  {
+                    "event": "reopened",
+                    "ms": 7,
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      }
+                    ],
+                    "turns": [],
+                    "attempts": 0
+                  }
+                ]
+              },
+              "verify": {
+                "durationMs": 548,
+                "exit": {
+                  "code": 0,
+                  "signal": null
+                },
+                "events": [
+                  {
+                    "event": "verified",
+                    "ms": 9,
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      }
+                    ],
+                    "turns": [],
+                    "attempts": 0
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "app": {
+          "cases": {
+            "A": {
+              "arm": "app",
+              "case": "A",
+              "durationMs": 526,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "prefix",
+                "ms": 19,
+                "text": "Tuesday"
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 8,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 13,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 8,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 10,
+                  "arm": "app",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ]
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 10,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 13,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 13,
+                  "call": 2,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 19,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 19,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "answer",
+                  "ms": 25,
+                  "case": "A",
+                  "prefix": "Tuesday",
+                  "display": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday at seven."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "meeting",
+                      "prompt": "When is the club meeting?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ],
+                  "attempts": 2
+                }
+              ]
+            },
+            "B": {
+              "arm": "app",
+              "case": "B",
+              "durationMs": 575,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "reader.detached",
+                "ms": 19,
+                "text": null
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 18,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 12,
+                  "arm": "app",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ]
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 13,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 18,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 18,
+                  "call": 2,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 19,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 19,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 30,
+                  "name": "second",
+                  "readers": 1
+                },
+                {
+                  "event": "reader.final",
+                  "ms": 30,
+                  "name": "second",
+                  "text": "Tuesday at seven.",
+                  "status": "complete"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 30,
+                  "name": "second",
+                  "readers": 0
+                },
+                {
+                  "event": "answer",
+                  "ms": 31,
+                  "case": "B",
+                  "first": "Tuesday",
+                  "detachedAt": 0,
+                  "reader2": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "display": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday at seven."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "meeting",
+                      "prompt": "When is the club meeting?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ],
+                  "attempts": 2
+                }
+              ]
+            },
+            "C": {
+              "arm": "app",
+              "case": "C",
+              "durationMs": 689,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "stopped",
+                "ms": 19,
+                "text": "Tuesday"
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 15,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 185,
+                  "call": 3,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    },
+                    {
+                      "role": "user",
+                      "text": "Still there?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 12,
+                  "arm": "app",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ]
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 13,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 15,
+                  "call": 2,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 15,
+                  "call": 2,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 17,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 18,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "provider.cancelled",
+                  "ms": 18,
+                  "call": 2
+                },
+                {
+                  "event": "stopped",
+                  "ms": 19,
+                  "case": "C",
+                  "prefix": "Tuesday",
+                  "display": {
+                    "text": "Tuesday",
+                    "status": "stopped"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "meeting",
+                      "prompt": "When is the club meeting?",
+                      "status": "stopped",
+                      "providerAttempts": 1
+                    }
+                  ],
+                  "attempts": 2
+                },
+                {
+                  "event": "afterRelease",
+                  "ms": 183,
+                  "text": "Tuesday",
+                  "status": "stopped"
+                },
+                {
+                  "event": "reopened",
+                  "ms": 184,
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "meeting",
+                      "prompt": "When is the club meeting?",
+                      "status": "stopped",
+                      "providerAttempts": 1
+                    }
+                  ],
+                  "attempts": 2
+                },
+                {
+                  "event": "model.call",
+                  "ms": 185,
+                  "call": 3,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    },
+                    {
+                      "role": "user",
+                      "text": "Still there?"
+                    }
+                  ]
+                },
+                {
+                  "event": "followUp",
+                  "ms": 185,
+                  "answer": "Yes.",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    },
+                    {
+                      "role": "user",
+                      "text": "Still there?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Yes."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "meeting",
+                      "prompt": "When is the club meeting?",
+                      "status": "stopped",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "followup",
+                      "prompt": "Still there?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ]
+                }
+              ]
+            },
+            "E": {
+              "arm": "app",
+              "case": "E",
+              "durationMs": 567,
+              "exit": {
+                "code": 0,
+                "signal": null
+              },
+              "trigger": {
+                "event": "prefix",
+                "ms": 16,
+                "text": "Tuesday"
+              },
+              "modelCalls": [
+                {
+                  "event": "model.call",
+                  "ms": 8,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 2,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "What is the title?"
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 14,
+                  "call": 3,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                }
+              ],
+              "events": [
+                {
+                  "event": "model.call",
+                  "ms": 8,
+                  "call": 1,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    }
+                  ]
+                },
+                {
+                  "event": "seeded",
+                  "ms": 9,
+                  "arm": "app",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ]
+                },
+                {
+                  "event": "model.call",
+                  "ms": 10,
+                  "call": 2,
+                  "kind": "generate",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "What is the title?"
+                    }
+                  ]
+                },
+                {
+                  "event": "branch",
+                  "ms": 10,
+                  "answer": "Side: The Glass Orchard.",
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "What is the title?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Side: The Glass Orchard."
+                    }
+                  ]
+                },
+                {
+                  "event": "reader.attached",
+                  "ms": 10,
+                  "name": "first",
+                  "readers": 1
+                },
+                {
+                  "event": "model.call",
+                  "ms": 14,
+                  "call": 3,
+                  "kind": "stream",
+                  "input": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    }
+                  ]
+                },
+                {
+                  "event": "blocked",
+                  "ms": 14,
+                  "call": 3,
+                  "prefix": "Tuesday"
+                },
+                {
+                  "event": "prefix",
+                  "ms": 16,
+                  "name": "first",
+                  "text": "Tuesday"
+                },
+                {
+                  "event": "reader.detached",
+                  "ms": 17,
+                  "name": "first",
+                  "readers": 0
+                },
+                {
+                  "event": "answer",
+                  "ms": 27,
+                  "case": "E",
+                  "prefix": "Tuesday",
+                  "display": {
+                    "text": "Tuesday at seven.",
+                    "status": "complete"
+                  },
+                  "history": [
+                    {
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    },
+                    {
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "role": "assistant",
+                      "text": "Tuesday at seven."
+                    }
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "meeting",
+                      "prompt": "When is the club meeting?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    }
+                  ],
+                  "attempts": 2
+                }
+              ]
+            },
+            "D": {
+              "arm": "app",
+              "case": "D",
+              "start": {
+                "durationMs": 530,
+                "exit": {
+                  "code": null,
+                  "signal": "SIGKILL"
+                },
+                "before": {
+                  "tables": [
+                    "message",
+                    "turn"
+                  ],
+                  "turns": [
+                    {
+                      "id": "seed",
+                      "prompt": "Which book?",
+                      "status": "complete",
+                      "providerAttempts": 1
+                    },
+                    {
+                      "id": "meeting",
+                      "prompt": "When is the club meeting?",
+                      "status": "streaming",
+                      "providerAttempts": 1
+                    }
+                  ],
+                  "messages": [
+                    {
+                      "turnId": "meeting",
+                      "seq": 0,
+                      "role": "user",
+                      "text": "When is the club meeting?"
+                    },
+                    {
+                      "turnId": "meeting",
+                      "seq": 1,
+                      "role": "assistant",
+                      "text": "Tuesday"
+                    },
+                    {
+                      "turnId": "seed",
+                      "seq": 0,
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "turnId": "seed",
+                      "seq": 1,
+                      "role": "assistant",
+                      "text": "The Glass Orchard."
+                    }
+                  ],
+                  "meeting": {
+                    "id": "meeting",
+                    "prompt": "When is the club meeting?",
+                    "status": "streaming",
+                    "providerAttempts": 1
+                  },
+                  "meetingAssistant": "Tuesday"
+                },
+                "modelCalls": [
+                  {
+                    "event": "model.call",
+                    "ms": 10,
+                    "call": 1,
+                    "kind": "generate",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      }
+                    ]
+                  },
+                  {
+                    "event": "model.call",
+                    "ms": 16,
+                    "call": 2,
+                    "kind": "stream",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      },
+                      {
+                        "role": "user",
+                        "text": "When is the club meeting?"
+                      }
+                    ]
+                  }
+                ],
+                "events": [
+                  {
+                    "event": "model.call",
+                    "ms": 10,
+                    "call": 1,
+                    "kind": "generate",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      }
+                    ]
+                  },
+                  {
+                    "event": "seeded",
+                    "ms": 12,
+                    "arm": "app",
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      }
+                    ],
+                    "turns": [
+                      {
+                        "id": "seed",
+                        "prompt": "Which book?",
+                        "status": "complete",
+                        "providerAttempts": 1
+                      }
+                    ]
+                  },
+                  {
+                    "event": "reader.attached",
+                    "ms": 12,
+                    "name": "first",
+                    "readers": 1
+                  },
+                  {
+                    "event": "model.call",
+                    "ms": 16,
+                    "call": 2,
+                    "kind": "stream",
+                    "input": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      },
+                      {
+                        "role": "user",
+                        "text": "When is the club meeting?"
+                      }
+                    ]
+                  },
+                  {
+                    "event": "blocked",
+                    "ms": 17,
+                    "call": 2,
+                    "prefix": "Tuesday"
+                  },
+                  {
+                    "event": "prefix",
+                    "ms": 17,
+                    "name": "first",
+                    "text": "Tuesday"
+                  },
+                  {
+                    "event": "reader.detached",
+                    "ms": 18,
+                    "name": "first",
+                    "readers": 0
+                  },
+                  {
+                    "event": "blocked",
+                    "ms": 18,
+                    "prefix": "Tuesday",
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      }
+                    ],
+                    "turns": [
+                      {
+                        "id": "seed",
+                        "prompt": "Which book?",
+                        "status": "complete",
+                        "providerAttempts": 1
+                      },
+                      {
+                        "id": "meeting",
+                        "prompt": "When is the club meeting?",
+                        "status": "streaming",
+                        "providerAttempts": 1
+                      }
+                    ],
+                    "attempts": 2
+                  }
+                ]
+              },
+              "reopen": {
+                "durationMs": 544,
+                "exit": {
+                  "code": 0,
+                  "signal": null
+                },
+                "events": [
+                  {
+                    "event": "reopened",
+                    "ms": 7,
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      },
+                      {
+                        "role": "user",
+                        "text": "When is the club meeting?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "Tuesday"
+                      }
+                    ],
+                    "turns": [
+                      {
+                        "id": "seed",
+                        "prompt": "Which book?",
+                        "status": "complete",
+                        "providerAttempts": 1
+                      },
+                      {
+                        "id": "meeting",
+                        "prompt": "When is the club meeting?",
+                        "status": "interrupted",
+                        "providerAttempts": 1
+                      }
+                    ],
+                    "attempts": 2
+                  }
+                ]
+              },
+              "verify": {
+                "durationMs": 551,
+                "exit": {
+                  "code": 0,
+                  "signal": null
+                },
+                "events": [
+                  {
+                    "event": "verified",
+                    "ms": 9,
+                    "history": [
+                      {
+                        "role": "user",
+                        "text": "Which book?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "The Glass Orchard."
+                      },
+                      {
+                        "role": "user",
+                        "text": "When is the club meeting?"
+                      },
+                      {
+                        "role": "assistant",
+                        "text": "Tuesday"
+                      }
+                    ],
+                    "turns": [
+                      {
+                        "id": "seed",
+                        "prompt": "Which book?",
+                        "status": "complete",
+                        "providerAttempts": 1
+                      },
+                      {
+                        "id": "meeting",
+                        "prompt": "When is the club meeting?",
+                        "status": "interrupted",
+                        "providerAttempts": 1
+                      }
+                    ],
+                    "attempts": 2
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "finishedAt": "2026-12-21T04:18:58.961Z",
+      "durationMs": 7951,
+      "contracts": [
+        {
+          "arm": "chat",
+          "case": "A",
+          "verdict": "pass",
+          "reason": "one ordered answer and one provider request"
+        },
+        {
+          "arm": "chat",
+          "case": "B",
+          "verdict": "pass",
+          "reason": "generation outlived the reader and no second request was sent"
+        },
+        {
+          "arm": "chat",
+          "case": "C",
+          "verdict": "fail",
+          "reason": "partial text survives, but Chat persists no stopped label"
+        },
+        {
+          "arm": "chat",
+          "case": "E",
+          "verdict": "pass",
+          "reason": "branch saw the seed; main input and history excluded the side exchange"
+        },
+        {
+          "arm": "chat",
+          "case": "D",
+          "verdict": "fail",
+          "reason": "process kill silently loses the meeting question and the prefix; no label, no replay"
+        },
+        {
+          "arm": "app",
+          "case": "A",
+          "verdict": "pass",
+          "reason": "one ordered answer and one provider request"
+        },
+        {
+          "arm": "app",
+          "case": "B",
+          "verdict": "pass",
+          "reason": "generation outlived the reader and no second request was sent"
+        },
+        {
+          "arm": "app",
+          "case": "C",
+          "verdict": "pass",
+          "reason": "partial is labeled stopped and the next turn is usable"
+        },
+        {
+          "arm": "app",
+          "case": "E",
+          "verdict": "pass",
+          "reason": "branch saw the seed; main input and history excluded the side exchange"
+        },
+        {
+          "arm": "app",
+          "case": "D",
+          "verdict": "pass",
+          "reason": "labeled interruption with the prefix preserved; no replay and a second reopen changed nothing"
+        }
+      ]
+    }
+  ],
+  "checks": {
+    "passed": true,
+    "failures": []
+  }
+}

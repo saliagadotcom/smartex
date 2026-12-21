@@ -1,0 +1,15 @@
+{
+  "name": "smartex-spike09-development-costs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "spike": "tsx src/main.ts",
+    "clean": "tsx src/main.ts --clean"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "tsx": "4.21.0",
+    "typescript": "5.9.3"
+  }
+}

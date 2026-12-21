@@ -1,0 +1,920 @@
+{
+  "spike": "05-effect-fundamentals",
+  "generatedAt": "2026-12-21T04:03:43.628Z",
+  "killAt": 4,
+  "arms": {
+    "control": {
+      "kill": {
+        "book": "b04",
+        "attempts": 4
+      },
+      "exit": {
+        "start": {
+          "code": null,
+          "signal": "SIGKILL"
+        },
+        "resume": {
+          "code": 0,
+          "signal": null
+        },
+        "verify": {
+          "code": 0,
+          "signal": null
+        }
+      },
+      "afterKill": {
+        "tables": [
+          "reading_attempt",
+          "reading_import",
+          "reading_list",
+          "reading_migrations"
+        ],
+        "books": [
+          {
+            "id": "b01",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b02",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b03",
+            "status": "shelved",
+            "rating": null
+          }
+        ],
+        "attempts": [
+          {
+            "book": "b01",
+            "n": 1
+          },
+          {
+            "book": "b02",
+            "n": 1
+          },
+          {
+            "book": "b03",
+            "n": 1
+          },
+          {
+            "book": "b04",
+            "n": 1
+          }
+        ],
+        "import": {
+          "status": "running",
+          "done": 3,
+          "total": 6,
+          "reason": null
+        },
+        "cluster": null
+      },
+      "afterResume": {
+        "tables": [
+          "reading_attempt",
+          "reading_import",
+          "reading_list",
+          "reading_migrations"
+        ],
+        "books": [
+          {
+            "id": "b01",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b02",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b03",
+            "status": "shelved",
+            "rating": null
+          }
+        ],
+        "attempts": [
+          {
+            "book": "b01",
+            "n": 1
+          },
+          {
+            "book": "b02",
+            "n": 1
+          },
+          {
+            "book": "b03",
+            "n": 1
+          },
+          {
+            "book": "b04",
+            "n": 1
+          }
+        ],
+        "import": {
+          "status": "interrupted",
+          "done": 3,
+          "total": 6,
+          "reason": "server_restart"
+        },
+        "cluster": null
+      },
+      "afterVerify": {
+        "tables": [
+          "reading_attempt",
+          "reading_import",
+          "reading_list",
+          "reading_migrations"
+        ],
+        "books": [
+          {
+            "id": "b01",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b02",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b03",
+            "status": "shelved",
+            "rating": null
+          }
+        ],
+        "attempts": [
+          {
+            "book": "b01",
+            "n": 1
+          },
+          {
+            "book": "b02",
+            "n": 1
+          },
+          {
+            "book": "b03",
+            "n": 1
+          },
+          {
+            "book": "b04",
+            "n": 1
+          }
+        ],
+        "import": {
+          "status": "interrupted",
+          "done": 3,
+          "total": 6,
+          "reason": "server_restart"
+        },
+        "cluster": null
+      },
+      "resumeEvents": [
+        {
+          "event": "observed",
+          "ms": 15,
+          "status": "running",
+          "done": 3,
+          "total": 6
+        },
+        {
+          "event": "swept",
+          "ms": 16,
+          "status": "interrupted"
+        }
+      ]
+    },
+    "cluster": {
+      "kill": {
+        "book": "b04",
+        "attempts": 4
+      },
+      "exit": {
+        "start": {
+          "code": null,
+          "signal": "SIGKILL"
+        },
+        "resume": {
+          "code": 0,
+          "signal": null
+        },
+        "verify": {
+          "code": 0,
+          "signal": null
+        }
+      },
+      "afterKill": {
+        "tables": [
+          "cluster_messages",
+          "cluster_migrations",
+          "cluster_replies",
+          "reading_attempt",
+          "reading_import",
+          "reading_list",
+          "reading_migrations"
+        ],
+        "books": [
+          {
+            "id": "b01",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b02",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b03",
+            "status": "shelved",
+            "rating": null
+          }
+        ],
+        "attempts": [
+          {
+            "book": "b01",
+            "n": 1
+          },
+          {
+            "book": "b02",
+            "n": 1
+          },
+          {
+            "book": "b03",
+            "n": 1
+          },
+          {
+            "book": "b04",
+            "n": 1
+          }
+        ],
+        "import": null,
+        "cluster": {
+          "messages": 6,
+          "unanswered": 3
+        }
+      },
+      "afterResume": {
+        "tables": [
+          "cluster_messages",
+          "cluster_migrations",
+          "cluster_replies",
+          "reading_attempt",
+          "reading_import",
+          "reading_list",
+          "reading_migrations"
+        ],
+        "books": [
+          {
+            "id": "b01",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b02",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b03",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b04",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b05",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b06",
+            "status": "shelved",
+            "rating": null
+          }
+        ],
+        "attempts": [
+          {
+            "book": "b01",
+            "n": 1
+          },
+          {
+            "book": "b02",
+            "n": 1
+          },
+          {
+            "book": "b03",
+            "n": 1
+          },
+          {
+            "book": "b04",
+            "n": 2
+          },
+          {
+            "book": "b05",
+            "n": 1
+          },
+          {
+            "book": "b06",
+            "n": 1
+          }
+        ],
+        "import": null,
+        "cluster": {
+          "messages": 6,
+          "unanswered": 0
+        }
+      },
+      "afterVerify": {
+        "tables": [
+          "cluster_messages",
+          "cluster_migrations",
+          "cluster_replies",
+          "reading_attempt",
+          "reading_import",
+          "reading_list",
+          "reading_migrations"
+        ],
+        "books": [
+          {
+            "id": "b01",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b02",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b03",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b04",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b05",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b06",
+            "status": "shelved",
+            "rating": null
+          }
+        ],
+        "attempts": [
+          {
+            "book": "b01",
+            "n": 1
+          },
+          {
+            "book": "b02",
+            "n": 1
+          },
+          {
+            "book": "b03",
+            "n": 1
+          },
+          {
+            "book": "b04",
+            "n": 2
+          },
+          {
+            "book": "b05",
+            "n": 1
+          },
+          {
+            "book": "b06",
+            "n": 1
+          }
+        ],
+        "import": null,
+        "cluster": {
+          "messages": 6,
+          "unanswered": 0
+        }
+      },
+      "resumeEvents": [
+        {
+          "event": "attempt",
+          "ms": 31,
+          "arm": "cluster",
+          "book": "b04"
+        },
+        {
+          "event": "shelved",
+          "ms": 332,
+          "arm": "cluster",
+          "book": "b04"
+        },
+        {
+          "event": "attempt",
+          "ms": 335,
+          "arm": "cluster",
+          "book": "b05"
+        },
+        {
+          "event": "shelved",
+          "ms": 635,
+          "arm": "cluster",
+          "book": "b05"
+        },
+        {
+          "event": "attempt",
+          "ms": 638,
+          "arm": "cluster",
+          "book": "b06"
+        },
+        {
+          "event": "shelved",
+          "ms": 939,
+          "arm": "cluster",
+          "book": "b06"
+        },
+        {
+          "event": "recovered",
+          "ms": 1031,
+          "books": 6
+        }
+      ]
+    },
+    "cluster-ephemeral": {
+      "kill": {
+        "book": "b04",
+        "attempts": 4
+      },
+      "exit": {
+        "start": {
+          "code": null,
+          "signal": "SIGKILL"
+        },
+        "resume": {
+          "code": 0,
+          "signal": null
+        },
+        "verify": {
+          "code": 0,
+          "signal": null
+        }
+      },
+      "afterKill": {
+        "tables": [
+          "cluster_messages",
+          "cluster_migrations",
+          "cluster_replies",
+          "reading_attempt",
+          "reading_import",
+          "reading_list",
+          "reading_migrations"
+        ],
+        "books": [
+          {
+            "id": "b01",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b02",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b03",
+            "status": "shelved",
+            "rating": null
+          }
+        ],
+        "attempts": [
+          {
+            "book": "b01",
+            "n": 1
+          },
+          {
+            "book": "b02",
+            "n": 1
+          },
+          {
+            "book": "b03",
+            "n": 1
+          },
+          {
+            "book": "b04",
+            "n": 1
+          }
+        ],
+        "import": null,
+        "cluster": {
+          "messages": 0,
+          "unanswered": 0
+        }
+      },
+      "afterResume": {
+        "tables": [
+          "cluster_messages",
+          "cluster_migrations",
+          "cluster_replies",
+          "reading_attempt",
+          "reading_import",
+          "reading_list",
+          "reading_migrations"
+        ],
+        "books": [
+          {
+            "id": "b01",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b02",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b03",
+            "status": "shelved",
+            "rating": null
+          }
+        ],
+        "attempts": [
+          {
+            "book": "b01",
+            "n": 1
+          },
+          {
+            "book": "b02",
+            "n": 1
+          },
+          {
+            "book": "b03",
+            "n": 1
+          },
+          {
+            "book": "b04",
+            "n": 1
+          }
+        ],
+        "import": null,
+        "cluster": {
+          "messages": 0,
+          "unanswered": 0
+        }
+      },
+      "afterVerify": {
+        "tables": [
+          "cluster_messages",
+          "cluster_migrations",
+          "cluster_replies",
+          "reading_attempt",
+          "reading_import",
+          "reading_list",
+          "reading_migrations"
+        ],
+        "books": [
+          {
+            "id": "b01",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b02",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b03",
+            "status": "shelved",
+            "rating": null
+          }
+        ],
+        "attempts": [
+          {
+            "book": "b01",
+            "n": 1
+          },
+          {
+            "book": "b02",
+            "n": 1
+          },
+          {
+            "book": "b03",
+            "n": 1
+          },
+          {
+            "book": "b04",
+            "n": 1
+          }
+        ],
+        "import": null,
+        "cluster": {
+          "messages": 0,
+          "unanswered": 0
+        }
+      },
+      "resumeEvents": [
+        {
+          "event": "not-recovered",
+          "ms": 5063,
+          "books": 3
+        }
+      ]
+    },
+    "workflow": {
+      "kill": {
+        "book": "b04",
+        "attempts": 4
+      },
+      "exit": {
+        "start": {
+          "code": null,
+          "signal": "SIGKILL"
+        },
+        "resume": {
+          "code": 0,
+          "signal": null
+        },
+        "verify": {
+          "code": 0,
+          "signal": null
+        }
+      },
+      "afterKill": {
+        "tables": [
+          "cluster_messages",
+          "cluster_migrations",
+          "cluster_replies",
+          "reading_attempt",
+          "reading_import",
+          "reading_list",
+          "reading_migrations"
+        ],
+        "books": [
+          {
+            "id": "b01",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b02",
+            "status": "shelved",
+            "rating": null
+          },
+          {
+            "id": "b03",
+            "status": "shelved",
+            "rating": null
+          }
+        ],
+        "attempts": [
+          {
+            "book": "b01",
+            "n": 1
+          },
+          {
+            "book": "b02",
+            "n": 1
+          },
+          {
+            "book": "b03",
+            "n": 1
+          },
+          {
+            "book": "b04",
+            "n": 1
+          }
+        ],
+        "import": null,
+        "cluster": {
+          "messages": 5,
+          "unanswered": 2
+        }
+      },
+      "afterResume": {
+        "tables": [
+          "cluster_messages",
+          "cluster_migrations",
+          "cluster_replies",
+          "reading_attempt",
+          "reading_import",
+          "reading_list",
+          "reading_migrations"
+        ],
+        "books": [
+          {
+            "id": "b01",
+            "status": "read",
+            "rating": 4
+          },
+          {
+            "id": "b02",
+            "status": "read",
+            "rating": 4
+          },
+          {
+            "id": "b03",
+            "status": "read",
+            "rating": 4
+          },
+          {
+            "id": "b04",
+            "status": "read",
+            "rating": 4
+          },
+          {
+            "id": "b05",
+            "status": "read",
+            "rating": 4
+          },
+          {
+            "id": "b06",
+            "status": "read",
+            "rating": 4
+          }
+        ],
+        "attempts": [
+          {
+            "book": "b01",
+            "n": 1
+          },
+          {
+            "book": "b02",
+            "n": 1
+          },
+          {
+            "book": "b03",
+            "n": 1
+          },
+          {
+            "book": "b04",
+            "n": 2
+          },
+          {
+            "book": "b05",
+            "n": 1
+          },
+          {
+            "book": "b06",
+            "n": 1
+          }
+        ],
+        "import": null,
+        "cluster": {
+          "messages": 9,
+          "unanswered": 0
+        }
+      },
+      "afterVerify": {
+        "tables": [
+          "cluster_messages",
+          "cluster_migrations",
+          "cluster_replies",
+          "reading_attempt",
+          "reading_import",
+          "reading_list",
+          "reading_migrations"
+        ],
+        "books": [
+          {
+            "id": "b01",
+            "status": "read",
+            "rating": 4
+          },
+          {
+            "id": "b02",
+            "status": "read",
+            "rating": 4
+          },
+          {
+            "id": "b03",
+            "status": "read",
+            "rating": 4
+          },
+          {
+            "id": "b04",
+            "status": "read",
+            "rating": 4
+          },
+          {
+            "id": "b05",
+            "status": "read",
+            "rating": 4
+          },
+          {
+            "id": "b06",
+            "status": "read",
+            "rating": 4
+          }
+        ],
+        "attempts": [
+          {
+            "book": "b01",
+            "n": 1
+          },
+          {
+            "book": "b02",
+            "n": 1
+          },
+          {
+            "book": "b03",
+            "n": 1
+          },
+          {
+            "book": "b04",
+            "n": 2
+          },
+          {
+            "book": "b05",
+            "n": 1
+          },
+          {
+            "book": "b06",
+            "n": 1
+          }
+        ],
+        "import": null,
+        "cluster": {
+          "messages": 9,
+          "unanswered": 0
+        }
+      },
+      "resumeEvents": [
+        {
+          "event": "execution",
+          "ms": 22,
+          "executionId": "756186f28ec9594b5c91f31fc3fd9592"
+        },
+        {
+          "event": "poll",
+          "ms": 23,
+          "state": "absent"
+        },
+        {
+          "event": "attempt",
+          "ms": 39,
+          "arm": "workflow",
+          "book": "b04"
+        },
+        {
+          "event": "shelved",
+          "ms": 341,
+          "arm": "workflow",
+          "book": "b04"
+        },
+        {
+          "event": "attempt",
+          "ms": 349,
+          "arm": "workflow",
+          "book": "b05"
+        },
+        {
+          "event": "shelved",
+          "ms": 650,
+          "arm": "workflow",
+          "book": "b05"
+        },
+        {
+          "event": "attempt",
+          "ms": 655,
+          "arm": "workflow",
+          "book": "b06"
+        },
+        {
+          "event": "shelved",
+          "ms": 958,
+          "arm": "workflow",
+          "book": "b06"
+        },
+        {
+          "event": "rating-signalled",
+          "ms": 1039,
+          "rating": 4
+        },
+        {
+          "event": "rated",
+          "ms": 1052,
+          "rating": 4
+        },
+        {
+          "event": "complete",
+          "ms": 1141,
+          "ok": true,
+          "rating": 4
+        }
+      ]
+    }
+  },
+  "checks": {
+    "passed": true,
+    "failures": []
+  }
+}

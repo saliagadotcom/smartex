@@ -1,0 +1,25 @@
+{
+  "name": "smartex-spike08-typed-interop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit && node scripts/guard.mjs && node scripts/negative.mjs",
+    "spike": "node scripts/run.mjs",
+    "clean": "node scripts/run.mjs --clean"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-durable": "1.7.0",
+    "@earendil-works/pi-schema": "1.7.0",
+    "@earendil-works/pi-telemetry": "1.7.0",
+    "@rivet-dev/pi": "0.5.9",
+    "effect": "4.2.1",
+    "rivetkit": "3.1.4"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "tsx": "4.21.0",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "smartex-spike06-inference-economics",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit --strict --types node --target es2023 --module nodenext --allowImportingTsExtensions *.ts",
+    "spike": "node --test score.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2"
+  }
+}

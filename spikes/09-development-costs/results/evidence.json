@@ -1,0 +1,1058 @@
+{
+  "spike": "S09 local development costs for S02, S03 and S04",
+  "measuredAt": "2026-12-21T05:25:27.683Z",
+  "environment": {
+    "measuredAt": "2026-12-21T05:25:27.683Z",
+    "node": "v26.10.0",
+    "npm": "11.19.1",
+    "platform": "darwin",
+    "osRelease": "27.2.0",
+    "arch": "arm64",
+    "cpus": 16,
+    "macos": "27.2.1"
+  },
+  "protocol": {
+    "rounds": 3,
+    "order": "rotated each round: 02,03,04 then 03,04,02 then 04,02,03",
+    "install": "npm ci --offline --no-audit --no-fund --ignore-scripts",
+    "typeCheck": "node_modules/.bin/tsc --noEmit, fresh process, wall clock",
+    "startup": "node_modules/.bin/tsx s09-probe.ts, process uptime at the milestone",
+    "holdAfterMilestoneMs": 1500,
+    "memorySampleIntervalMs": 100,
+    "memory": "sum of RSS for every process the probe started, including the detached Rivet engine, sampled every 100 ms; peak from process start through the steady-state hold",
+    "cleanup": "SIGKILL of the probe's own process tree only, matched by pid and command name"
+  },
+  "milestone": "fresh disposable store: the seed exchange Which book? / The Glass Orchard. is persisted and readable, ready for the meeting turn",
+  "sourceIntegrity": {
+    "files": 37,
+    "unchanged": true,
+    "hash": "5d9cb5af4af6 d065cfd4f4db 31cc5d714fbe"
+  },
+  "loadAverage1m": {
+    "start": 28.67,
+    "afterPrepare": 28.74,
+    "afterTypeCheck": 23.77,
+    "afterStartup": 20.94
+  },
+  "cases": [
+    {
+      "id": "02",
+      "name": "S02 Effect Chat, app-owned turn record",
+      "package": "spikes/02-effect-chat",
+      "directDependencies": {
+        "@effect/sql-sqlite-node": "4.2.1",
+        "effect": "4.2.1",
+        "@types/node": "24.10.1",
+        "tsx": "4.21.0",
+        "typescript": "5.9.3"
+      },
+      "lockfile": {
+        "lockfileVersion": 3,
+        "entries": 36,
+        "prod": 2,
+        "dev": 34,
+        "optional": 27,
+        "uniqueNames": 36,
+        "platformBins": [
+          "@esbuild/android-arm",
+          "@esbuild/android-arm64",
+          "@esbuild/android-x64",
+          "@esbuild/darwin-arm64",
+          "@esbuild/darwin-x64",
+          "@esbuild/freebsd-arm64",
+          "@esbuild/freebsd-x64",
+          "@esbuild/linux-arm",
+          "@esbuild/linux-arm64",
+          "@esbuild/linux-ia32",
+          "@esbuild/linux-x64",
+          "@esbuild/win32-arm64",
+          "@esbuild/win32-ia32",
+          "@esbuild/win32-x64"
+        ]
+      },
+      "install": {
+        "command": "npm ci --offline --no-audit --no-fund --ignore-scripts",
+        "wallMs": 1191,
+        "ok": true,
+        "detail": "ok"
+      },
+      "footprint": {
+        "bytes": 130158592,
+        "files": 5253,
+        "top": [
+          {
+            "name": "effect",
+            "bytes": 90587136
+          },
+          {
+            "name": "typescript",
+            "bytes": 23949312
+          },
+          {
+            "name": "@esbuild/darwin-arm64",
+            "bytes": 10395648
+          },
+          {
+            "name": "@types/node",
+            "bytes": 2686976
+          },
+          {
+            "name": "@effect/sql-sqlite-node",
+            "bytes": 1155072
+          },
+          {
+            "name": "tsx",
+            "bytes": 581632
+          }
+        ]
+      },
+      "typeCheck": {
+        "command": "node_modules/.bin/tsc --noEmit",
+        "runs": [
+          {
+            "round": 0,
+            "order": 0,
+            "wallMs": 992,
+            "ok": true,
+            "detail": "ok"
+          },
+          {
+            "round": 1,
+            "order": 2,
+            "wallMs": 907,
+            "ok": true,
+            "detail": "ok"
+          },
+          {
+            "round": 2,
+            "order": 1,
+            "wallMs": 912,
+            "ok": true,
+            "detail": "ok"
+          }
+        ],
+        "medianMs": 912
+      },
+      "startup": {
+        "probe": "s09-probe.ts",
+        "runs": [
+          {
+            "round": 0,
+            "order": 0,
+            "ok": true,
+            "timedOut": false,
+            "milestoneMs": 469,
+            "phases": {
+              "moduleLoad": 455,
+              "storeOpen": 463,
+              "seedPersisted": 469
+            },
+            "totalWallMs": 2255,
+            "checks": [
+              {
+                "label": "seed history is the scripted exchange",
+                "ok": true,
+                "detail": [
+                  {
+                    "role": "user",
+                    "text": "Which book?"
+                  },
+                  {
+                    "role": "assistant",
+                    "text": "The Glass Orchard."
+                  }
+                ]
+              },
+              {
+                "label": "one complete seed turn with one attempt",
+                "ok": true,
+                "detail": [
+                  {
+                    "id": "seed",
+                    "prompt": "Which book?",
+                    "status": "complete",
+                    "providerAttempts": 1
+                  }
+                ]
+              }
+            ],
+            "peak": {
+              "totalKb": 233232,
+              "nodeKb": 233232,
+              "engineKb": null,
+              "otherKb": 0,
+              "processes": 2,
+              "atMs": 837,
+              "top": [
+                {
+                  "pid": 80985,
+                  "rssKb": 178992,
+                  "name": "/opt/homebrew/Cellar/node/26.10.0_1/bin/node"
+                },
+                {
+                  "pid": 80956,
+                  "rssKb": 54240,
+                  "name": "node"
+                }
+              ],
+              "samples": 6
+            },
+            "leftoversKilled": 0
+          },
+          {
+            "round": 1,
+            "order": 2,
+            "ok": true,
+            "timedOut": false,
+            "milestoneMs": 409,
+            "phases": {
+              "moduleLoad": 400,
+              "storeOpen": 406,
+              "seedPersisted": 409
+            },
+            "totalWallMs": 2138,
+            "checks": [
+              {
+                "label": "seed history is the scripted exchange",
+                "ok": true,
+                "detail": [
+                  {
+                    "role": "user",
+                    "text": "Which book?"
+                  },
+                  {
+                    "role": "assistant",
+                    "text": "The Glass Orchard."
+                  }
+                ]
+              },
+              {
+                "label": "one complete seed turn with one attempt",
+                "ok": true,
+                "detail": [
+                  {
+                    "id": "seed",
+                    "prompt": "Which book?",
+                    "status": "complete",
+                    "providerAttempts": 1
+                  }
+                ]
+              }
+            ],
+            "peak": {
+              "totalKb": 235040,
+              "nodeKb": 235040,
+              "engineKb": null,
+              "otherKb": 0,
+              "processes": 2,
+              "atMs": 829,
+              "top": [
+                {
+                  "pid": 83414,
+                  "rssKb": 180656,
+                  "name": "/opt/homebrew/Cellar/node/26.10.0_1/bin/node"
+                },
+                {
+                  "pid": 83399,
+                  "rssKb": 54384,
+                  "name": "node"
+                }
+              ],
+              "samples": 6
+            },
+            "leftoversKilled": 0
+          },
+          {
+            "round": 2,
+            "order": 1,
+            "ok": true,
+            "timedOut": false,
+            "milestoneMs": 386,
+            "phases": {
+              "moduleLoad": 374,
+              "storeOpen": 382,
+              "seedPersisted": 386
+            },
+            "totalWallMs": 2116,
+            "checks": [
+              {
+                "label": "seed history is the scripted exchange",
+                "ok": true,
+                "detail": [
+                  {
+                    "role": "user",
+                    "text": "Which book?"
+                  },
+                  {
+                    "role": "assistant",
+                    "text": "The Glass Orchard."
+                  }
+                ]
+              },
+              {
+                "label": "one complete seed turn with one attempt",
+                "ok": true,
+                "detail": [
+                  {
+                    "id": "seed",
+                    "prompt": "Which book?",
+                    "status": "complete",
+                    "providerAttempts": 1
+                  }
+                ]
+              }
+            ],
+            "peak": {
+              "totalKb": 231488,
+              "nodeKb": 231488,
+              "engineKb": null,
+              "otherKb": 0,
+              "processes": 2,
+              "atMs": 672,
+              "top": [
+                {
+                  "pid": 84165,
+                  "rssKb": 177056,
+                  "name": "/opt/homebrew/Cellar/node/26.10.0_1/bin/node"
+                },
+                {
+                  "pid": 84150,
+                  "rssKb": 54432,
+                  "name": "node"
+                }
+              ],
+              "samples": 5
+            },
+            "leftoversKilled": 0
+          }
+        ],
+        "medianMilestoneMs": 409,
+        "medianPhases": {
+          "moduleLoad": 400,
+          "storeOpen": 406,
+          "seedPersisted": 409
+        },
+        "medianPeakTotalKb": 233232,
+        "medianPeakEngineKb": null,
+        "ok": true
+      }
+    },
+    {
+      "id": "03",
+      "name": "S03 Rivet Agents, native client",
+      "package": "spikes/03-rivet-chat",
+      "directDependencies": {
+        "@earendil-works/chord": "1.7.0",
+        "@earendil-works/pi-ai": "1.7.0",
+        "@earendil-works/pi-durable": "1.7.0",
+        "@earendil-works/pi-schema": "1.7.0",
+        "@earendil-works/pi-telemetry": "1.7.0",
+        "@rivet-dev/pi": "0.5.9",
+        "rivetkit": "3.1.4",
+        "@types/node": "24.10.1",
+        "tsx": "4.21.0",
+        "typescript": "5.9.3"
+      },
+      "lockfile": {
+        "lockfileVersion": 3,
+        "entries": 294,
+        "prod": 262,
+        "dev": 32,
+        "optional": 52,
+        "uniqueNames": 257,
+        "platformBins": [
+          "@cbor-extract/cbor-extract-darwin-arm64",
+          "@cbor-extract/cbor-extract-darwin-x64",
+          "@cbor-extract/cbor-extract-linux-arm",
+          "@cbor-extract/cbor-extract-linux-arm64",
+          "@cbor-extract/cbor-extract-linux-x64",
+          "@cbor-extract/cbor-extract-win32-x64",
+          "@esbuild/android-arm",
+          "@esbuild/android-arm64",
+          "@esbuild/android-x64",
+          "@esbuild/darwin-arm64",
+          "@esbuild/darwin-x64",
+          "@esbuild/freebsd-arm64",
+          "@esbuild/freebsd-x64",
+          "@esbuild/linux-arm",
+          "@esbuild/linux-arm64",
+          "@esbuild/linux-ia32",
+          "@esbuild/linux-x64",
+          "@esbuild/win32-arm64",
+          "@esbuild/win32-ia32",
+          "@esbuild/win32-x64",
+          "@rivet-dev/services-darwin-arm64",
+          "@rivet-dev/services-darwin-x64",
+          "@rivet-dev/services-linux-arm64-gnu",
+          "@rivet-dev/services-linux-x64-gnu",
+          "@rivet-dev/services-win32-x64",
+          "@rivetkit/engine-cli-darwin-arm64",
+          "@rivetkit/engine-cli-darwin-x64",
+          "@rivetkit/engine-cli-linux-arm64-musl",
+          "@rivetkit/engine-cli-linux-x64-musl",
+          "@rivetkit/rivetkit-napi-darwin-arm64",
+          "@rivetkit/rivetkit-napi-darwin-x64",
+          "@rivetkit/rivetkit-napi-linux-arm64-gnu",
+          "@rivetkit/rivetkit-napi-linux-arm64-musl",
+          "@rivetkit/rivetkit-napi-linux-x64-gnu",
+          "@rivetkit/rivetkit-napi-linux-x64-musl"
+        ]
+      },
+      "install": {
+        "command": "npm ci --offline --no-audit --no-fund --ignore-scripts",
+        "wallMs": 2259,
+        "ok": true,
+        "detail": "ok"
+      },
+      "footprint": {
+        "bytes": 404955136,
+        "files": 25063,
+        "top": [
+          {
+            "name": "@rivetkit/engine-cli-darwin-arm64",
+            "bytes": 71454720
+          },
+          {
+            "name": "openai",
+            "bytes": 35729408
+          },
+          {
+            "name": "@earendil-works/pi-coding-agent",
+            "bytes": 28385280
+          },
+          {
+            "name": "typescript",
+            "bytes": 23949312
+          },
+          {
+            "name": "@rivetkit/rivetkit-napi-darwin-arm64",
+            "bytes": 23629824
+          },
+          {
+            "name": "@rivet-dev/services-darwin-arm64",
+            "bytes": 18735104
+          }
+        ]
+      },
+      "typeCheck": {
+        "command": "node_modules/.bin/tsc --noEmit",
+        "runs": [
+          {
+            "round": 0,
+            "order": 1,
+            "wallMs": 1354,
+            "ok": true,
+            "detail": "ok"
+          },
+          {
+            "round": 1,
+            "order": 0,
+            "wallMs": 1325,
+            "ok": true,
+            "detail": "ok"
+          },
+          {
+            "round": 2,
+            "order": 2,
+            "wallMs": 1307,
+            "ok": true,
+            "detail": "ok"
+          }
+        ],
+        "medianMs": 1325
+      },
+      "startup": {
+        "probe": "s09-probe.ts",
+        "runs": [
+          {
+            "round": 0,
+            "order": 1,
+            "ok": true,
+            "timedOut": false,
+            "milestoneMs": 4496,
+            "phases": {
+              "moduleLoad": 883,
+              "engineHealthy": 2362,
+              "actorReady": 4359,
+              "seedPersisted": 4496
+            },
+            "totalWallMs": 8412,
+            "checks": [
+              {
+                "label": "seed submission settled done",
+                "ok": true,
+                "detail": "done"
+              },
+              {
+                "label": "context holds the scripted exchange",
+                "ok": true,
+                "detail": [
+                  {
+                    "role": "user",
+                    "text": "Which book?"
+                  },
+                  {
+                    "role": "assistant",
+                    "text": "The Glass Orchard.",
+                    "stopReason": "stop"
+                  }
+                ]
+              }
+            ],
+            "peak": {
+              "totalKb": 443360,
+              "nodeKb": 373408,
+              "engineKb": 69952,
+              "otherKb": 0,
+              "processes": 3,
+              "atMs": 5938,
+              "top": [
+                {
+                  "pid": 81199,
+                  "rssKb": 317600,
+                  "name": "/opt/homebrew/Cellar/node/26.10.0_1/bin/node"
+                },
+                {
+                  "pid": 81369,
+                  "rssKb": 69952,
+                  "name": "<work>/03/node_modules/@rivetkit/engine-cli-darwin-arm64/rivet-engine"
+                },
+                {
+                  "pid": 81170,
+                  "rssKb": 55808,
+                  "name": "node"
+                }
+              ],
+              "samples": 38
+            },
+            "leftoversKilled": 0
+          },
+          {
+            "round": 1,
+            "order": 0,
+            "ok": true,
+            "timedOut": false,
+            "milestoneMs": 3986,
+            "phases": {
+              "moduleLoad": 904,
+              "engineHealthy": 1635,
+              "actorReady": 3846,
+              "seedPersisted": 3986
+            },
+            "totalWallMs": 7832,
+            "checks": [
+              {
+                "label": "seed submission settled done",
+                "ok": true,
+                "detail": "done"
+              },
+              {
+                "label": "context holds the scripted exchange",
+                "ok": true,
+                "detail": [
+                  {
+                    "role": "user",
+                    "text": "Which book?"
+                  },
+                  {
+                    "role": "assistant",
+                    "text": "The Glass Orchard.",
+                    "stopReason": "stop"
+                  }
+                ]
+              }
+            ],
+            "peak": {
+              "totalKb": 449648,
+              "nodeKb": 381136,
+              "engineKb": 68512,
+              "otherKb": 0,
+              "processes": 3,
+              "atMs": 5752,
+              "top": [
+                {
+                  "pid": 82337,
+                  "rssKb": 325520,
+                  "name": "/opt/homebrew/Cellar/node/26.10.0_1/bin/node"
+                },
+                {
+                  "pid": 82451,
+                  "rssKb": 68512,
+                  "name": "<work>/03/node_modules/@rivetkit/engine-cli-darwin-arm64/rivet-engine"
+                },
+                {
+                  "pid": 82322,
+                  "rssKb": 55616,
+                  "name": "node"
+                }
+              ],
+              "samples": 37
+            },
+            "leftoversKilled": 0
+          },
+          {
+            "round": 2,
+            "order": 2,
+            "ok": true,
+            "timedOut": false,
+            "milestoneMs": 3628,
+            "phases": {
+              "moduleLoad": 853,
+              "engineHealthy": 1481,
+              "actorReady": 3490,
+              "seedPersisted": 3628
+            },
+            "totalWallMs": 7453,
+            "checks": [
+              {
+                "label": "seed submission settled done",
+                "ok": true,
+                "detail": "done"
+              },
+              {
+                "label": "context holds the scripted exchange",
+                "ok": true,
+                "detail": [
+                  {
+                    "role": "user",
+                    "text": "Which book?"
+                  },
+                  {
+                    "role": "assistant",
+                    "text": "The Glass Orchard.",
+                    "stopReason": "stop"
+                  }
+                ]
+              }
+            ],
+            "peak": {
+              "totalKb": 444320,
+              "nodeKb": 373840,
+              "engineKb": 70480,
+              "otherKb": 0,
+              "processes": 3,
+              "atMs": 4798,
+              "top": [
+                {
+                  "pid": 84377,
+                  "rssKb": 318080,
+                  "name": "/opt/homebrew/Cellar/node/26.10.0_1/bin/node"
+                },
+                {
+                  "pid": 84477,
+                  "rssKb": 70480,
+                  "name": "<work>/03/node_modules/@rivetkit/engine-cli-darwin-arm64/rivet-engine"
+                },
+                {
+                  "pid": 84362,
+                  "rssKb": 55760,
+                  "name": "node"
+                }
+              ],
+              "samples": 31
+            },
+            "leftoversKilled": 0
+          }
+        ],
+        "medianMilestoneMs": 3986,
+        "medianPhases": {
+          "moduleLoad": 883,
+          "engineHealthy": 1635,
+          "actorReady": 3846,
+          "seedPersisted": 3986
+        },
+        "medianPeakTotalKb": 444320,
+        "medianPeakEngineKb": 69952,
+        "ok": true
+      }
+    },
+    {
+      "id": "04",
+      "name": "S04 Effect service over Rivet",
+      "package": "spikes/04-effect-rivet",
+      "directDependencies": {
+        "@earendil-works/chord": "1.7.0",
+        "@earendil-works/pi-ai": "1.7.0",
+        "@earendil-works/pi-durable": "1.7.0",
+        "@earendil-works/pi-schema": "1.7.0",
+        "@earendil-works/pi-telemetry": "1.7.0",
+        "@rivet-dev/pi": "0.5.9",
+        "effect": "4.2.1",
+        "rivetkit": "3.1.4",
+        "@types/node": "24.10.1",
+        "tsx": "4.21.0",
+        "typescript": "5.9.3"
+      },
+      "lockfile": {
+        "lockfileVersion": 3,
+        "entries": 295,
+        "prod": 263,
+        "dev": 32,
+        "optional": 52,
+        "uniqueNames": 258,
+        "platformBins": [
+          "@cbor-extract/cbor-extract-darwin-arm64",
+          "@cbor-extract/cbor-extract-darwin-x64",
+          "@cbor-extract/cbor-extract-linux-arm",
+          "@cbor-extract/cbor-extract-linux-arm64",
+          "@cbor-extract/cbor-extract-linux-x64",
+          "@cbor-extract/cbor-extract-win32-x64",
+          "@esbuild/android-arm",
+          "@esbuild/android-arm64",
+          "@esbuild/android-x64",
+          "@esbuild/darwin-arm64",
+          "@esbuild/darwin-x64",
+          "@esbuild/freebsd-arm64",
+          "@esbuild/freebsd-x64",
+          "@esbuild/linux-arm",
+          "@esbuild/linux-arm64",
+          "@esbuild/linux-ia32",
+          "@esbuild/linux-x64",
+          "@esbuild/win32-arm64",
+          "@esbuild/win32-ia32",
+          "@esbuild/win32-x64",
+          "@rivet-dev/services-darwin-arm64",
+          "@rivet-dev/services-darwin-x64",
+          "@rivet-dev/services-linux-arm64-gnu",
+          "@rivet-dev/services-linux-x64-gnu",
+          "@rivet-dev/services-win32-x64",
+          "@rivetkit/engine-cli-darwin-arm64",
+          "@rivetkit/engine-cli-darwin-x64",
+          "@rivetkit/engine-cli-linux-arm64-musl",
+          "@rivetkit/engine-cli-linux-x64-musl",
+          "@rivetkit/rivetkit-napi-darwin-arm64",
+          "@rivetkit/rivetkit-napi-darwin-x64",
+          "@rivetkit/rivetkit-napi-linux-arm64-gnu",
+          "@rivetkit/rivetkit-napi-linux-arm64-musl",
+          "@rivetkit/rivetkit-napi-linux-x64-gnu",
+          "@rivetkit/rivetkit-napi-linux-x64-musl"
+        ]
+      },
+      "install": {
+        "command": "npm ci --offline --no-audit --no-fund --ignore-scripts",
+        "wallMs": 2684,
+        "ok": true,
+        "detail": "ok"
+      },
+      "footprint": {
+        "bytes": 495542272,
+        "files": 29770,
+        "top": [
+          {
+            "name": "effect",
+            "bytes": 90587136
+          },
+          {
+            "name": "@rivetkit/engine-cli-darwin-arm64",
+            "bytes": 71454720
+          },
+          {
+            "name": "openai",
+            "bytes": 35729408
+          },
+          {
+            "name": "@earendil-works/pi-coding-agent",
+            "bytes": 28385280
+          },
+          {
+            "name": "typescript",
+            "bytes": 23949312
+          },
+          {
+            "name": "@rivetkit/rivetkit-napi-darwin-arm64",
+            "bytes": 23629824
+          }
+        ]
+      },
+      "typeCheck": {
+        "command": "node_modules/.bin/tsc --noEmit",
+        "runs": [
+          {
+            "round": 0,
+            "order": 2,
+            "wallMs": 1662,
+            "ok": true,
+            "detail": "ok"
+          },
+          {
+            "round": 1,
+            "order": 1,
+            "wallMs": 1580,
+            "ok": true,
+            "detail": "ok"
+          },
+          {
+            "round": 2,
+            "order": 0,
+            "wallMs": 1659,
+            "ok": true,
+            "detail": "ok"
+          }
+        ],
+        "medianMs": 1659
+      },
+      "startup": {
+        "probe": "s09-probe.ts",
+        "runs": [
+          {
+            "round": 0,
+            "order": 2,
+            "ok": true,
+            "timedOut": false,
+            "milestoneMs": 4191,
+            "phases": {
+              "moduleLoad": 1109,
+              "engineHealthy": 2459,
+              "actorReady": 4139,
+              "seedPersisted": 4191
+            },
+            "totalWallMs": 8076,
+            "checks": [
+              {
+                "label": "seed settled done with the scripted answer",
+                "ok": true,
+                "detail": {
+                  "submissionId": "8",
+                  "status": "done",
+                  "text": "The Glass Orchard.",
+                  "entries": [
+                    {
+                      "id": "7",
+                      "kind": "pi.user",
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "id": "10",
+                      "kind": "pi.assistant",
+                      "role": "assistant",
+                      "text": "The Glass Orchard.",
+                      "stopReason": "stop"
+                    }
+                  ]
+                }
+              },
+              {
+                "label": "history holds the scripted exchange",
+                "ok": true,
+                "detail": [
+                  {
+                    "role": "user",
+                    "text": "Which book?"
+                  },
+                  {
+                    "role": "assistant",
+                    "text": "The Glass Orchard.",
+                    "stopReason": "stop"
+                  }
+                ]
+              }
+            ],
+            "peak": {
+              "totalKb": 529808,
+              "nodeKb": 458000,
+              "engineKb": 71808,
+              "otherKb": 0,
+              "processes": 3,
+              "atMs": 5883,
+              "top": [
+                {
+                  "pid": 81796,
+                  "rssKb": 401904,
+                  "name": "/opt/homebrew/Cellar/node/26.10.0_1/bin/node"
+                },
+                {
+                  "pid": 81982,
+                  "rssKb": 71808,
+                  "name": "<work>/04/node_modules/@rivetkit/engine-cli-darwin-arm64/rivet-engine"
+                },
+                {
+                  "pid": 81767,
+                  "rssKb": 56096,
+                  "name": "node"
+                }
+              ],
+              "samples": 38
+            },
+            "leftoversKilled": 0
+          },
+          {
+            "round": 1,
+            "order": 1,
+            "ok": true,
+            "timedOut": false,
+            "milestoneMs": 3710,
+            "phases": {
+              "moduleLoad": 1032,
+              "engineHealthy": 1657,
+              "actorReady": 3657,
+              "seedPersisted": 3710
+            },
+            "totalWallMs": 7547,
+            "checks": [
+              {
+                "label": "seed settled done with the scripted answer",
+                "ok": true,
+                "detail": {
+                  "submissionId": "8",
+                  "status": "done",
+                  "text": "The Glass Orchard.",
+                  "entries": [
+                    {
+                      "id": "7",
+                      "kind": "pi.user",
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "id": "10",
+                      "kind": "pi.assistant",
+                      "role": "assistant",
+                      "text": "The Glass Orchard.",
+                      "stopReason": "stop"
+                    }
+                  ]
+                }
+              },
+              {
+                "label": "history holds the scripted exchange",
+                "ok": true,
+                "detail": [
+                  {
+                    "role": "user",
+                    "text": "Which book?"
+                  },
+                  {
+                    "role": "assistant",
+                    "text": "The Glass Orchard.",
+                    "stopReason": "stop"
+                  }
+                ]
+              }
+            ],
+            "peak": {
+              "totalKb": 516144,
+              "nodeKb": 447360,
+              "engineKb": 68784,
+              "otherKb": 0,
+              "processes": 3,
+              "atMs": 4907,
+              "top": [
+                {
+                  "pid": 82874,
+                  "rssKb": 391376,
+                  "name": "/opt/homebrew/Cellar/node/26.10.0_1/bin/node"
+                },
+                {
+                  "pid": 82988,
+                  "rssKb": 68784,
+                  "name": "<work>/04/node_modules/@rivetkit/engine-cli-darwin-arm64/rivet-engine"
+                },
+                {
+                  "pid": 82859,
+                  "rssKb": 55984,
+                  "name": "node"
+                }
+              ],
+              "samples": 32
+            },
+            "leftoversKilled": 0
+          },
+          {
+            "round": 2,
+            "order": 0,
+            "ok": true,
+            "timedOut": false,
+            "milestoneMs": 4017,
+            "phases": {
+              "moduleLoad": 1040,
+              "engineHealthy": 1668,
+              "actorReady": 3969,
+              "seedPersisted": 4017
+            },
+            "totalWallMs": 7857,
+            "checks": [
+              {
+                "label": "seed settled done with the scripted answer",
+                "ok": true,
+                "detail": {
+                  "submissionId": "8",
+                  "status": "done",
+                  "text": "The Glass Orchard.",
+                  "entries": [
+                    {
+                      "id": "7",
+                      "kind": "pi.user",
+                      "role": "user",
+                      "text": "Which book?"
+                    },
+                    {
+                      "id": "10",
+                      "kind": "pi.assistant",
+                      "role": "assistant",
+                      "text": "The Glass Orchard.",
+                      "stopReason": "stop"
+                    }
+                  ]
+                }
+              },
+              {
+                "label": "history holds the scripted exchange",
+                "ok": true,
+                "detail": [
+                  {
+                    "role": "user",
+                    "text": "Which book?"
+                  },
+                  {
+                    "role": "assistant",
+                    "text": "The Glass Orchard.",
+                    "stopReason": "stop"
+                  }
+                ]
+              }
+            ],
+            "peak": {
+              "totalKb": 554752,
+              "nodeKb": 486240,
+              "engineKb": 68512,
+              "otherKb": 0,
+              "processes": 3,
+              "atMs": 5786,
+              "top": [
+                {
+                  "pid": 83627,
+                  "rssKb": 430272,
+                  "name": "/opt/homebrew/Cellar/node/26.10.0_1/bin/node"
+                },
+                {
+                  "pid": 83741,
+                  "rssKb": 68512,
+                  "name": "<work>/04/node_modules/@rivetkit/engine-cli-darwin-arm64/rivet-engine"
+                },
+                {
+                  "pid": 83612,
+                  "rssKb": 55968,
+                  "name": "node"
+                }
+              ],
+              "samples": 37
+            },
+            "leftoversKilled": 0
+          }
+        ],
+        "medianMilestoneMs": 4017,
+        "medianPhases": {
+          "moduleLoad": 1040,
+          "engineHealthy": 1668,
+          "actorReady": 3969,
+          "seedPersisted": 4017
+        },
+        "medianPeakTotalKb": 529808,
+        "medianPeakEngineKb": 68784,
+        "ok": true
+      }
+    }
+  ],
+  "ok": true
+}

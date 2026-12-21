@@ -1,0 +1,19 @@
+{
+  "name": "smartex-spike07-workflow-chat",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "spike": "node scripts/run.mjs",
+    "clean": "node scripts/run.mjs --clean"
+  },
+  "dependencies": {
+    "@effect/sql-sqlite-node": "4.2.1",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "tsx": "4.21.0",
+    "typescript": "5.9.3"
+  }
+}

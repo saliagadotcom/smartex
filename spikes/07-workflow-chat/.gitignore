@@ -1,0 +1,7 @@
+node_modules/
+results/**/*.sqlite
+results/**/*.sqlite-wal
+results/**/*.sqlite-shm
+results/**/*.jsonl
+results/**/*.release
+results/**/*.log

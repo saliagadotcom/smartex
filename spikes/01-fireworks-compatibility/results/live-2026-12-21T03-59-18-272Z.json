@@ -1,0 +1,102 @@
+{
+  "spike": "01-fireworks-compatibility",
+  "mode": "live",
+  "startedAt": "2026-12-21T03:59:18.272Z",
+  "node": "v26.10.0",
+  "endpoint": "https://api.fireworks.ai/inference/v1/chat/completions",
+  "model": "accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast",
+  "maxGeneratedTokens": 512,
+  "liveRequestLimit": 10,
+  "liveRequestsUsed": 9,
+  "runs": [
+    {
+      "provider": "direct",
+      "scenario": "stream",
+      "ok": true,
+      "text": "One, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen, eighteen, nineteen, twenty, twenty-one, twenty-two, twenty-three, twenty-four, twenty-five, twenty-six, twenty-seven, twenty-eight, twenty-nine, thirty, thirty-one, thirty-two, thirty-three, thirty-four, thirty-five, thirty-six, thirty-seven, thirty-eight, thirty-nine, forty",
+      "finishReason": "stop",
+      "usage": {
+        "input": 35,
+        "output": 98,
+        "total": 133
+      },
+      "ttftMs": 409,
+      "totalMs": 471,
+      "chunks": 17
+    },
+    {
+      "provider": "effect",
+      "scenario": "stream",
+      "ok": true,
+      "text": "one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen, eighteen, nineteen, twenty, twenty-one, twenty-two, twenty-three, twenty-four, twenty-five, twenty-six, twenty-seven, twenty-eight, twenty-nine, thirty, thirty-one, thirty-two, thirty-three, thirty-four, thirty-five, thirty-six, thirty-seven, thirty-eight, thirty-nine, forty",
+      "usage": {
+        "input": 35,
+        "output": 98,
+        "total": 133
+      },
+      "finishReason": "stop",
+      "ttftMs": 414,
+      "totalMs": 483,
+      "chunks": 15
+    },
+    {
+      "provider": "pi",
+      "scenario": "stream",
+      "ok": true,
+      "text": "one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen, eighteen, nineteen, twenty, twenty-one, twenty-two, twenty-three, twenty-four, twenty-five, twenty-six, twenty-seven, twenty-eight, twenty-nine, thirty, thirty-one, thirty-two, thirty-three, thirty-four, thirty-five, thirty-six, thirty-seven, thirty-eight, thirty-nine, forty",
+      "usage": {
+        "input": 35,
+        "output": 98,
+        "total": 133
+      },
+      "finishReason": "stop",
+      "ttftMs": 475,
+      "totalMs": 530,
+      "chunks": 15
+    },
+    {
+      "provider": "direct",
+      "scenario": "json",
+      "ok": true,
+      "text": "{\"label\": \"sample-a\", \"count\": 3, \"tags\": [\"alpha\", \"beta\"]}",
+      "jsonValid": true,
+      "usage": {
+        "input": 127,
+        "output": 24,
+        "total": 151
+      },
+      "finishReason": "stop",
+      "totalMs": 417
+    },
+    {
+      "provider": "effect",
+      "scenario": "json",
+      "ok": true,
+      "text": "{\"label\":\"sample-a\",\"count\":3,\"tags\":[\"alpha\",\"beta\"]}",
+      "jsonValid": true,
+      "usage": {
+        "input": 149,
+        "output": 24,
+        "total": 173
+      },
+      "finishReason": "stop",
+      "totalMs": 643
+    },
+    {
+      "provider": "pi",
+      "scenario": "json",
+      "ok": true,
+      "text": "{\"label\": \"sample-a\", \"count\": 3, \"tags\": [\"alpha\", \"beta\"]}",
+      "jsonValid": true,
+      "usage": {
+        "input": 127,
+        "output": 24,
+        "total": 151
+      },
+      "finishReason": "stop",
+      "ttftMs": 360,
+      "totalMs": 361,
+      "chunks": 4
+    }
+  ]
+}

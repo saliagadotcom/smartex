@@ -1,0 +1,41 @@
+{
+  "spike": "01-fireworks-compatibility",
+  "mode": "live",
+  "startedAt": "2026-12-21T03:59:14.404Z",
+  "node": "v26.10.0",
+  "endpoint": "https://api.fireworks.ai/inference/v1/chat/completions",
+  "model": "accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast",
+  "maxGeneratedTokens": 512,
+  "liveRequestLimit": 10,
+  "liveRequestsUsed": 3,
+  "runs": [
+    {
+      "provider": "effect",
+      "scenario": "simple",
+      "ok": true,
+      "text": "The three primary colors are red, blue, and yellow.",
+      "usage": {
+        "input": 21,
+        "output": 13,
+        "total": 34
+      },
+      "finishReason": "stop",
+      "totalMs": 500
+    },
+    {
+      "provider": "pi",
+      "scenario": "simple",
+      "ok": true,
+      "text": "The three primary colors are red, blue, and yellow.",
+      "usage": {
+        "input": 21,
+        "output": 13,
+        "total": 34
+      },
+      "finishReason": "stop",
+      "ttftMs": 664,
+      "totalMs": 675,
+      "chunks": 3
+    }
+  ]
+}
