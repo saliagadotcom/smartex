@@ -1,0 +1,2118 @@
+diff --git a/spikes/12-turn-ownership/ownership.ts b/spikes/12-turn-ownership/ownership.ts
+index 41f798a..6ad43af 100644
+--- a/spikes/12-turn-ownership/ownership.ts
++++ b/spikes/12-turn-ownership/ownership.ts
+@@ -35 +35 @@ export interface DeliveryRead {
+-type AcceptResult =
++export type AcceptResult =
+@@ -45 +45 @@ type AcceptResult =
+-type StartResult =
++export type StartResult =
+@@ -57 +57 @@ type StartResult =
+-type StopResult =
++export type StopResult =
+diff --git a/spikes/12-turn-ownership/scenario.ts b/spikes/12-turn-ownership/scenario.ts
+index 56ea7d8..9d22be6 100644
+--- a/spikes/12-turn-ownership/scenario.ts
++++ b/spikes/12-turn-ownership/scenario.ts
+@@ -57,13 +57,20 @@ function startServer(name: string, dbPort: number, leaseTtlMs = 1200): Promise<S
+-  const child = spawn(
+-    process.execPath,
+-    [
+-      resolve(here, "server.ts"),
+-      "--db-port",
+-      String(dbPort),
+-      "--events",
+-      events,
+-      "--lease-ttl",
+-      String(leaseTtlMs),
+-    ],
+-    { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
+-  );
++  // The baseline fiber server and the Workflow server share this scenario. The
++  // workflow restart must keep the same owner so an undispatched attempt can be
++  // adopted; the standby keeps its own owner so it has to take over the lease.
++  const serverEntry = process.env.SPIKE_SERVER ?? "server.ts";
++  const stableOwner = process.env.SPIKE_STABLE_OWNER === "1";
++  const owner = stableOwner ? (name === "restart" ? "primary" : name) : undefined;
++  const args = [
++    resolve(here, serverEntry),
++    "--db-port",
++    String(dbPort),
++    "--events",
++    events,
++    "--lease-ttl",
++    String(leaseTtlMs),
++  ];
++  if (owner) args.push("--owner", owner);
++  const child = spawn(process.execPath, args, {
++    cwd: root,
++    stdio: ["ignore", "pipe", "pipe"],
++  });
+diff --git a/spikes/12-turn-ownership/workflow-database.ts b/spikes/12-turn-ownership/workflow-database.ts
+new file mode 100644
+index 0000000..d0b6a39
+--- /dev/null
++++ b/spikes/12-turn-ownership/workflow-database.ts
+@@ -0,0 +1,264 @@
++// Extra PostgreSQL state for the Workflow variant. The base schema stays the
++// same. This migration adds the one marker that separates "the attempt row was
++// accepted" from "a provider was actually started", plus an append-only audit
++// of workflow activity execution that survives the process.
++import { Effect } from "effect";
++import { Migrator, SqlClient } from "effect/sql";
++import { database } from "../../packages/database/src/index.ts";
++import type { AttemptStatus, TurnStatus } from "./domain.ts";
++
++export type SqlError = import("effect/sql").SqlError.SqlError;
++
++export const migrateWorkflow = Migrator.make({})({
++  table: "workflow_migrations",
++  loader: Migrator.fromRecord({
++    "001_workflow": Effect.gen(function* () {
++      const sql = yield* SqlClient.SqlClient;
++      yield* sql`ALTER TABLE attempts ADD COLUMN provider_started_at timestamptz`;
++      yield* sql`CREATE TABLE workflow_audit (
++        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++        execution_id text NOT NULL,
++        activity text NOT NULL,
++        event text NOT NULL,
++        process_id text NOT NULL,
++        detail text,
++        at timestamptz NOT NULL DEFAULT now()
++      )`;
++      yield* sql`CREATE INDEX workflow_audit_execution ON workflow_audit (execution_id, at)`;
++    }),
++  }),
++});
++
++export interface AttemptInfo {
++  readonly id: string;
++  readonly turnId: string;
++  readonly status: AttemptStatus;
++  readonly processId: string;
++  readonly providerStartedAt: string | null;
++  readonly startedAt: string;
++}
++
++const leaseOwner = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
++  const rows = yield* sql<{ owner_id: string }>`
++    SELECT owner_id FROM owner_lease WHERE singleton = 1 AND expires_at > now()
++  `;
++  return rows[0]?.owner_id;
++});
++
++export const attemptInfo = Effect.fn("WorkflowDb.attemptInfo")(function* (
++  turnId: string,
++  attemptId: string,
++) {
++  const sql = yield* SqlClient.SqlClient;
++  const rows = yield* sql<{
++    id: string;
++    turn_id: string;
++    status: AttemptStatus;
++    process_id: string;
++    provider_started_at: string | null;
++    started_at: string;
++  }>`
++    SELECT id, turn_id, status, process_id,
++      provider_started_at::text AS provider_started_at,
++      started_at::text AS started_at
++    FROM attempts WHERE turn_id = ${turnId} AND id = ${attemptId}
++  `;
++  const row = rows[0];
++  if (!row) return null;
++  return {
++    id: row.id,
++    turnId: row.turn_id,
++    status: row.status,
++    processId: row.process_id,
++    providerStartedAt: row.provider_started_at,
++    startedAt: row.started_at,
++  } satisfies AttemptInfo;
++});
++
++export const latestAttempt = Effect.fn("WorkflowDb.latestAttempt")(function* (turnId: string) {
++  const sql = yield* SqlClient.SqlClient;
++  const rows = yield* sql<{ id: string }>`
++    SELECT id FROM attempts WHERE turn_id = ${turnId} ORDER BY started_at DESC, id DESC LIMIT 1
++  `;
++  return rows[0]?.id ?? null;
++});
++
++export const turnPlan = Effect.fn("WorkflowDb.turnPlan")(function* (
++  turnId: string,
++  attemptId: string,
++) {
++  const sql = yield* SqlClient.SqlClient;
++  const rows = yield* sql<{ chunk_delay_ms: number; attempt_number: number }>`
++    SELECT t.chunk_delay_ms,
++      (SELECT count(*)::int FROM attempts x
++        WHERE x.turn_id = t.id
++          AND (x.started_at, x.id) <= (a.started_at, a.id)) AS attempt_number
++    FROM turns t JOIN attempts a ON a.turn_id = t.id
++    WHERE t.id = ${turnId} AND a.id = ${attemptId}
++  `;
++  const row = rows[0];
++  return row
++    ? { chunkDelayMs: row.chunk_delay_ms, attemptNumber: row.attempt_number }
++    : null;
++});
++
++// Acquire the lease if it is free, then decide what the new owner does with
++// every running turn left by another owner. An attempt whose provider never
++// started is adopted: its workflow can still dispatch exactly once. An attempt
++// whose provider did start is interrupted, because a second dispatch would be a
++// second paid call.
++export const claimForWorkflow = Effect.fn("WorkflowDb.claimForWorkflow")(function* (
++  ownerId: string,
++  ttlMs: number,
++) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      const inserted = yield* sql<{ owner_id: string }>`
++        INSERT INTO owner_lease (singleton, owner_id, expires_at)
++        VALUES (1, ${ownerId}, now() + ${ttlMs} * interval '1 millisecond')
++        ON CONFLICT (singleton) DO UPDATE
++          SET owner_id = EXCLUDED.owner_id, expires_at = EXCLUDED.expires_at
++          WHERE owner_lease.expires_at <= now() OR owner_lease.owner_id = EXCLUDED.owner_id
++        RETURNING owner_id
++      `;
++      if (inserted[0]?.owner_id !== ownerId) {
++        return { claimed: false, adopted: 0, interrupted: 0 } as const;
++      }
++      const running = yield* sql<{ id: string }>`
++        SELECT id FROM turns WHERE status = 'running' AND owner_id IS DISTINCT FROM ${ownerId}
++        FOR UPDATE
++      `;
++      let adopted = 0;
++      let interrupted = 0;
++      for (const turn of running) {
++        const attempts = yield* sql<{ id: string; status: AttemptStatus; provider_started_at: string | null }>`
++          SELECT id, status, provider_started_at::text AS provider_started_at
++          FROM attempts WHERE turn_id = ${turn.id}
++          ORDER BY started_at DESC, id DESC LIMIT 1
++        `;
++        const attempt = attempts[0];
++        if (attempt?.status === "started" && attempt.provider_started_at === null) {
++          yield* sql`UPDATE turns SET owner_id = ${ownerId}, updated_at = now()
++            WHERE id = ${turn.id} AND status = 'running'`;
++          adopted += 1;
++        } else {
++          if (attempt?.status === "started") {
++            yield* sql`UPDATE attempts SET status = 'interrupted', ended_at = now()
++              WHERE id = ${attempt.id} AND status = 'started'`;
++          }
++          yield* sql`UPDATE turns SET status = 'interrupted', updated_at = now()
++            WHERE id = ${turn.id} AND status = 'running'`;
++          interrupted += 1;
++        }
++      }
++      return { claimed: true, adopted, interrupted } as const;
++    }),
++  );
++});
++
++export type ProviderMark = "started" | "already" | "closed" | "not_owner";
++
++// The marker is written in the same transaction as the lease, turn and attempt
++// checks. A crash after this commit but before the provider call is ambiguous:
++// the replay treats the attempt as already dispatched and asks for an explicit
++// retry instead of risking a second call.
++export const markProviderStarted = Effect.fn("WorkflowDb.markProviderStarted")(function* (input: {
++  turnId: string;
++  attemptId: string;
++  ownerId: string;
++}) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      if ((yield* leaseOwner(sql)) !== input.ownerId) return "not_owner" as const;
++      const turns = yield* sql<{ status: TurnStatus; owner_id: string }>`
++        SELECT status, owner_id FROM turns WHERE id = ${input.turnId}
++      `;
++      const turn = turns[0];
++      if (!turn || turn.status !== "running" || turn.owner_id !== input.ownerId) {
++        return "closed" as const;
++      }
++      const attempts = yield* sql<{ status: AttemptStatus; provider_started_at: string | null }>`
++        SELECT status, provider_started_at::text AS provider_started_at
++        FROM attempts WHERE id = ${input.attemptId} AND turn_id = ${input.turnId}
++      `;
++      const attempt = attempts[0];
++      if (attempt?.status !== "started") return "closed" as const;
++      if (attempt.provider_started_at !== null) return "already" as const;
++      const marked = yield* sql<{ id: string }>`
++        UPDATE attempts SET provider_started_at = now()
++        WHERE id = ${input.attemptId} AND provider_started_at IS NULL
++        RETURNING id
++      `;
++      return marked[0] ? ("started" as const) : ("already" as const);
++    }),
++  );
++});
++
++export const interruptAttempt = Effect.fn("WorkflowDb.interruptAttempt")(function* (input: {
++  turnId: string;
++  attemptId: string;
++  ownerId: string;
++}) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      if ((yield* leaseOwner(sql)) !== input.ownerId) return false;
++      const closed = yield* sql<{ id: string }>`
++        UPDATE attempts SET status = 'interrupted', ended_at = now()
++        WHERE id = ${input.attemptId} AND turn_id = ${input.turnId} AND status = 'started'
++        RETURNING id
++      `;
++      if (!closed[0]) return false;
++      yield* sql`UPDATE turns SET status = 'interrupted', updated_at = now()
++        WHERE id = ${input.turnId} AND status = 'running' AND owner_id = ${input.ownerId}`;
++      return true;
++    }),
++  );
++});
++
++export const recordWorkflowEvent = Effect.fn("WorkflowDb.recordWorkflowEvent")(function* (input: {
++  executionId: string;
++  activity: string;
++  event: string;
++  processId: string;
++  detail?: string;
++}) {
++  const sql = yield* SqlClient.SqlClient;
++  yield* sql`INSERT INTO workflow_audit (execution_id, activity, event, process_id, detail)
++    VALUES (${input.executionId}, ${input.activity}, ${input.event}, ${input.processId}, ${input.detail ?? null})`;
++});
++
++export const workflowEventCounts = Effect.fn("WorkflowDb.workflowEventCounts")(function* () {
++  const sql = yield* SqlClient.SqlClient;
++  const rows = yield* sql<{ activity: string; event: string; n: number }>`
++    SELECT activity, event, count(*)::int AS n FROM workflow_audit GROUP BY activity, event
++    ORDER BY activity, event
++  `;
++  return rows.map((row) => ({ activity: row.activity, event: row.event, count: row.n }));
++});
++
++export interface RunningTurn {
++  readonly turnId: string;
++  readonly attemptId: string;
++}
++
++// Startup recovery closes the gap between committing an accepted turn and
++// saving its workflow run message. Deterministic execution ids make the second
++// dispatch idempotent when the message was already saved.
++export const runningTurns = Effect.fn("WorkflowDb.runningTurns")(function* () {
++  const sql = yield* SqlClient.SqlClient;
++  const rows = yield* sql<{ id: string; attempt_id: string | null }>`
++    SELECT t.id, (
++      SELECT a.id FROM attempts a WHERE a.turn_id = t.id
++      ORDER BY a.started_at DESC, a.id DESC LIMIT 1
++    ) AS attempt_id
++    FROM turns t WHERE t.status = 'running' ORDER BY t.created_at, t.id
++  `;
++  return rows
++    .filter((row): row is { id: string; attempt_id: string } => row.attempt_id !== null)
++    .map((row) => ({ turnId: row.id, attemptId: row.attempt_id })) satisfies RunningTurn[];
++});
++
++export { database };
+diff --git a/spikes/12-turn-ownership/workflow-overhead.ts b/spikes/12-turn-ownership/workflow-overhead.ts
+new file mode 100644
+index 0000000..6004c09
+--- /dev/null
++++ b/spikes/12-turn-ownership/workflow-overhead.ts
+@@ -0,0 +1,264 @@
++// Measures one normal reply on the fiber baseline and on the durable Workflow
++// variant against the same disposable PostgreSQL. Reports accept latency,
++// first-visible delta, completion, provider starts, rows per table and database
++// size after each run.
++import { execFileSync, spawn, type ChildProcess } from "node:child_process";
++import { once } from "node:events";
++import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { resolve } from "node:path";
++
++const here = import.meta.dirname;
++const root = resolve(here, "../..");
++const project = `smartex-overhead-${crypto.randomUUID()}`;
++const runDir = resolve(root, ".test-results", project);
++mkdirSync(runDir, { recursive: true });
++
++const compose = (...args: string[]) =>
++  execFileSync(
++    "docker",
++    [
++      "compose",
++      "--progress",
++      "quiet",
++      "--env-file",
++      "/dev/null",
++      "-p",
++      project,
++      "-f",
++      "infra/compose.yaml",
++      ...args,
++    ],
++    { cwd: root, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
++  ).trim();
++
++const db = (query: string) =>
++  compose("exec", "-T", "db", "psql", "-U", "smartex", "-d", "smartex", "-tAc", query).trim();
++const dbCount = (query: string) => Number(db(query));
++const sleep = (ms: number) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
++
++interface ServerHandle {
++  readonly name: string;
++  readonly child: ChildProcess;
++  readonly url: string;
++  readonly events: string;
++  readonly log: string;
++  dead: boolean;
++}
++
++function startServer(name: string, entry: string, dbPort: number): Promise<ServerHandle> {
++  const events = resolve(runDir, `${name}.events.jsonl`);
++  const log = resolve(runDir, `${name}.log`);
++  const child = spawn(
++    process.execPath,
++    [resolve(here, entry), "--db-port", String(dbPort), "--events", events, "--owner", name],
++    { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
++  );
++  const out = createWriteStream(log);
++  child.stdout?.pipe(out);
++  child.stderr?.pipe(out);
++  return new Promise((resolveStart, reject) => {
++    let buffer = "";
++    let settled = false;
++    const timer = setTimeout(() => {
++      if (settled) return;
++      settled = true;
++      child.kill("SIGKILL");
++      reject(new Error(`server ${name} did not print READY\n${readFileSync(log, "utf8")}`));
++    }, 20_000);
++    child.stdout?.setEncoding("utf8");
++    child.stdout?.on("data", (chunk: string) => {
++      buffer += chunk;
++      let index = buffer.indexOf("\n");
++      while (index >= 0) {
++        const line = buffer.slice(0, index);
++        buffer = buffer.slice(index + 1);
++        if (line.startsWith("READY ")) {
++          const info = JSON.parse(line.slice(6)) as { url: string };
++          if (!settled) {
++            settled = true;
++            clearTimeout(timer);
++            resolveStart({ name, child, events, log, dead: false, ...info });
++          }
++        }
++        index = buffer.indexOf("\n");
++      }
++    });
++    child.once("exit", (code, signal) => {
++      if (settled) return;
++      settled = true;
++      clearTimeout(timer);
++      reject(new Error(`server ${name} exited before READY: ${code ?? signal}`));
++    });
++  });
++}
++
++async function stopServer(handle: ServerHandle) {
++  if (handle.dead) return;
++  handle.dead = true;
++  const exited = once(handle.child, "exit");
++  handle.child.kill("SIGTERM");
++  await Promise.race([exited, sleep(3000)]);
++  if (handle.child.exitCode === null && handle.child.signalCode === null) {
++    handle.child.kill("SIGKILL");
++    await Promise.race([exited, sleep(1000)]);
++  }
++}
++
++const starts = (path: string, turnId: string) => {
++  try {
++    return readFileSync(path, "utf8")
++      .split("\n")
++      .filter(Boolean)
++      .map((line) => JSON.parse(line) as { kind: string; turnId: string })
++      .filter((event) => event.kind === "start" && event.turnId === turnId).length;
++  } catch {
++    return 0;
++  }
++};
++
++const tables = () =>
++  db(
++    `select table_name from information_schema.tables where table_schema = 'public' order by table_name`,
++  )
++    .split("\n")
++    .filter(Boolean);
++
++const tableCounts = () =>
++  Object.fromEntries(tables().map((table) => [table, dbCount(`select count(*) from "${table}"`)]));
++
++interface Reply<T = unknown> {
++  readonly status: number;
++  readonly body: T;
++}
++
++async function call<T = unknown>(
++  handle: ServerHandle,
++  method: string,
++  path: string,
++  body?: unknown,
++): Promise<Reply<T>> {
++  const response = await fetch(`${handle.url}${path}`, {
++    method,
++    headers: body === undefined ? undefined : { "content-type": "application/json" },
++    body: body === undefined ? undefined : JSON.stringify(body),
++  });
++  const text = await response.text();
++  return { status: response.status, body: (text ? JSON.parse(text) : null) as T };
++}
++
++async function measure(handle: ServerHandle) {
++  const messageId = `overhead-${crypto.randomUUID()}`;
++  const started = performance.now();
++  const accepted = await call<{ turnId: string; attemptId: string }>(handle, "POST", "/api/messages", {
++    messageId,
++    conversationId: "overhead",
++    text: "overhead",
++    chunkDelayMs: 50,
++  });
++  const acceptMs = performance.now() - started;
++  const turnId = accepted.body.turnId;
++  const controller = new AbortController();
++  const response = await fetch(`${handle.url}/api/turns/${turnId}/events?cursor=0`, {
++    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
++  });
++  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
++  let buffer = "";
++  let firstDeltaMs: number | null = null;
++  let statusMs: number | null = null;
++  let text = "";
++  let deltas = 0;
++  try {
++    while (true) {
++      const { value, done } = await reader.read();
++      if (done) break;
++      buffer += value;
++      let index = buffer.indexOf("\n\n");
++      while (index >= 0) {
++        const frame = buffer.slice(0, index);
++        buffer = buffer.slice(index + 2);
++        let event = "message";
++        let data = "";
++        for (const line of frame.split("\n")) {
++          if (line.startsWith("event: ")) event = line.slice(7);
++          else if (line.startsWith("data: ")) data += line.slice(6);
++        }
++        if (data) {
++          const parsed = JSON.parse(data) as Record<string, unknown>;
++          if (event === "delta") {
++            deltas += 1;
++            text += String(parsed.text ?? "");
++            if (firstDeltaMs === null) firstDeltaMs = performance.now() - started;
++          }
++          if (event === "status") {
++            statusMs = performance.now() - started;
++            text = String(parsed.text ?? text);
++          }
++        }
++        if (statusMs !== null) break;
++        index = buffer.indexOf("\n\n");
++      }
++      if (statusMs !== null) break;
++    }
++  } finally {
++    controller.abort();
++    try {
++      reader.releaseLock();
++    } catch {
++      // The abort already released the reader.
++    }
++  }
++  return {
++    turnId,
++    acceptMs: Math.round(acceptMs),
++    firstDeltaMs: firstDeltaMs === null ? null : Math.round(firstDeltaMs),
++    completionMs: statusMs === null ? null : Math.round(statusMs),
++    deltas,
++    text,
++    providerStarts: starts(handle.events, turnId),
++  };
++}
++
++const observed: Record<string, unknown> = {};
++let dbPort = 0;
++const servers: ServerHandle[] = [];
++
++try {
++  console.log(`Diagnostics: ${runDir}`);
++  compose("up", "-d", "--wait", "--wait-timeout", "60");
++  dbPort = Number(compose("port", "db", "5432").split(":").at(-1));
++
++  const baseline = await startServer("baseline", "server.ts", dbPort);
++  servers.push(baseline);
++  observed.baseline = await measure(baseline);
++  observed.baselineTables = tableCounts();
++  observed.baselineDbBytes = dbCount("select pg_database_size('smartex')");
++  await stopServer(baseline);
++
++  const workflow = await startServer("workflow", "workflow-server.ts", dbPort);
++  servers.push(workflow);
++  observed.workflow = await measure(workflow);
++  observed.workflowTables = tableCounts();
++  observed.workflowDbBytes = dbCount("select pg_database_size('smartex')");
++  await stopServer(workflow);
++
++  writeFileSync(
++    resolve(runDir, "observed.json"),
++    `${JSON.stringify({ runAt: new Date().toISOString(), project, observed }, null, 2)}\n`,
++  );
++  console.log(JSON.stringify(observed, null, 2));
++} catch (error) {
++  console.error(error);
++  writeFileSync(
++    resolve(runDir, "observed.json"),
++    `${JSON.stringify({ runAt: new Date().toISOString(), project, error: String(error), observed }, null, 2)}\n`,
++  );
++  process.exitCode = 1;
++} finally {
++  for (const handle of servers) await stopServer(handle);
++  try {
++    compose("down", "-v");
++  } catch (error) {
++    console.error("cleanup failed", error);
++    process.exitCode = 1;
++  }
++}
+diff --git a/spikes/12-turn-ownership/workflow-ownership.ts b/spikes/12-turn-ownership/workflow-ownership.ts
+new file mode 100644
+index 0000000..ccb8815
+--- /dev/null
++++ b/spikes/12-turn-ownership/workflow-ownership.ts
+@@ -0,0 +1,226 @@
++// The HTTP-facing ownership service for the Workflow variant. It keeps the
++// same accept/stop/retry/read contract as the fiber version, but dispatch is a
++// durable Workflow execution whose id is derived from turn and attempt. Lease
++// acquisition uses the workflow-aware claim: undispatched attempts are adopted,
++// dispatched attempts are interrupted.
++import { Context, Effect, Layer, Ref, Scope } from "effect";
++import { SqlClient } from "effect/sql";
++import type { WorkflowEngine } from "effect/workflow";
++import * as Db from "./database.ts";
++import type { History, MessageInput, Stats, TurnStatus } from "./domain.ts";
++import type { AcceptResult, DeliveryRead, OwnershipConfig, StartResult, StopResult } from "./ownership.ts";
++import { NaiveTurnWorkflow, TurnWorkflow } from "./workflow.ts";
++import * as WDb from "./workflow-database.ts";
++
++export type WorkflowMode = "durable" | "memory" | "naive";
++
++export interface WorkflowOwnershipConfig extends OwnershipConfig {
++  readonly mode: WorkflowMode;
++}
++
++export interface WorkflowStats extends Stats {
++  readonly workflowEvents: ReadonlyArray<{
++    readonly activity: string;
++    readonly event: string;
++    readonly count: number;
++  }>;
++}
++
++export class WorkflowOwnership extends Context.Service<
++  WorkflowOwnership,
++  {
++    readonly ownerId: string;
++    readonly processId: string;
++    accept(input: MessageInput): Effect.Effect<AcceptResult, Db.SqlError, WorkflowEngine.WorkflowEngine>;
++    stop(turnId: string): Effect.Effect<StopResult, Db.SqlError, WorkflowEngine.WorkflowEngine>;
++    retry(turnId: string): Effect.Effect<StartResult, Db.SqlError, WorkflowEngine.WorkflowEngine>;
++    regenerate(turnId: string): Effect.Effect<StartResult, Db.SqlError, WorkflowEngine.WorkflowEngine>;
++    append(input: {
++      turnId: string;
++      attemptId: string;
++      seq: number;
++      text: string;
++    }): Effect.Effect<import("./domain.ts").AppendOutcome, Db.SqlError>;
++    read(turnId: string, cursor: number): Effect.Effect<DeliveryRead, Db.SqlError>;
++    readonly history: Effect.Effect<History, Db.SqlError>;
++    readonly stats: Effect.Effect<WorkflowStats, Db.SqlError>;
++    readonly health: Effect.Effect<
++      { owner: boolean; leaseOwner: string | null; leaseExpiresAt: string | null },
++      Db.SqlError
++    >;
++    recover: () => Effect.Effect<number, Db.SqlError, WorkflowEngine.WorkflowEngine>;
++    pauseLease(paused: boolean): Effect.Effect<void>;
++    readonly expireLease: Effect.Effect<void, Db.SqlError>;
++  }
++>()("spike12/WorkflowOwnership") {
++  static layer(config: WorkflowOwnershipConfig) {
++    return Layer.effect(
++      WorkflowOwnership,
++      Effect.gen(function* () {
++        const sql = yield* SqlClient.SqlClient;
++        const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
++          Effect.provideService(effect, SqlClient.SqlClient, sql);
++        const scope = yield* Effect.acquireRelease(Scope.make(), (open, exit) =>
++          Scope.close(open, exit),
++        );
++        yield* Effect.addFinalizer(() => run(Db.releaseLease(config.ownerId)).pipe(Effect.ignore));
++        const held = yield* Ref.make(false);
++        const paused = yield* Ref.make(false);
++
++        const workflow = config.mode === "naive" ? NaiveTurnWorkflow : TurnWorkflow;
++
++        const launch = Effect.fn("WorkflowOwnership.launch")(function* (
++          turnId: string,
++          attemptId: string,
++        ) {
++          const executionId = yield* workflow.execute({ turnId, attemptId }, { discard: true });
++          yield* run(
++            WDb.recordWorkflowEvent({
++              executionId,
++              activity: "workflow",
++              event: "dispatch",
++              processId: config.processId,
++              detail: config.mode,
++            }),
++          );
++          return executionId;
++        });
++
++        const claimed = yield* run(WDb.claimForWorkflow(config.ownerId, config.leaseTtlMs));
++        if (claimed.claimed) {
++          yield* Ref.set(held, true);
++          yield* Effect.logInfo("workflow lease acquired", {
++            owner: config.ownerId,
++            adopted: claimed.adopted,
++            interrupted: claimed.interrupted,
++          });
++        }
++
++        const renew = Effect.forever(
++          Effect.gen(function* () {
++            yield* Effect.sleep(config.renewIntervalMs);
++            if (yield* Ref.get(paused)) return;
++            if (yield* Ref.get(held)) {
++              const renewed = yield* run(Db.renewLease(config.ownerId, config.leaseTtlMs));
++              if (!renewed) {
++                yield* Ref.set(held, false);
++                yield* Effect.logWarning("workflow lease lost", { owner: config.ownerId });
++              }
++              return;
++            }
++            const next = yield* run(WDb.claimForWorkflow(config.ownerId, config.leaseTtlMs));
++            if (!next.claimed) return;
++            yield* Ref.set(held, true);
++            yield* Effect.logInfo("workflow lease acquired", {
++              owner: config.ownerId,
++              adopted: next.adopted,
++              interrupted: next.interrupted,
++            });
++          }).pipe(Effect.catchCause((cause) => Effect.logError("workflow lease renewal failed", cause))),
++        );
++        yield* Effect.forkIn(scope)(renew);
++
++        const accept = Effect.fn("WorkflowOwnership.accept")(function* (input: MessageInput) {
++          if (!(yield* Ref.get(held))) return { kind: "not_owner" } as const;
++          const result = yield* run(Db.acceptMessage(input, config.ownerId, config.processId));
++          if (result.kind === "accepted") yield* launch(result.turnId, result.attemptId);
++          if (result.kind === "existing" && result.status === "running" && result.attemptId) {
++            // A retried delivery can close the gap between commit and dispatch.
++            yield* launch(result.turnId, result.attemptId);
++          }
++          return result;
++        });
++
++        const start = Effect.fn("WorkflowOwnership.start")(function* (
++          turnId: string,
++          mode: "retry" | "regenerate",
++        ) {
++          if (!(yield* Ref.get(held))) return { kind: "not_owner" } as const;
++          const result = yield* run(Db.startAttempt(turnId, config.ownerId, config.processId, mode));
++          if (result.kind === "started") yield* launch(result.turnId, result.attemptId);
++          return result;
++        });
++
++        const stop = Effect.fn("WorkflowOwnership.stop")(function* (turnId: string) {
++          if (!(yield* Ref.get(held))) return { kind: "not_owner" } as const;
++          const result = yield* run(Db.stopTurn(turnId, config.ownerId));
++          if (result.kind === "stopped") {
++            const attemptId = yield* run(WDb.latestAttempt(turnId));
++            if (attemptId) {
++              const executionId = yield* workflow.executionId({ turnId, attemptId });
++              yield* workflow.interrupt(executionId);
++            }
++          }
++          return result;
++        });
++
++        const read = Effect.fn("WorkflowOwnership.read")(function* (turnId: string, cursor: number) {
++          const turn = yield* run(Db.getTurn(turnId));
++          if (!turn) {
++            return { kind: "missing", chunks: [], text: "", attempts: 0 } as const;
++          }
++          const chunks = yield* run(Db.chunksAfter(turnId, cursor));
++          const text = yield* run(Db.turnText(turnId));
++          const attempts = yield* run(Db.attemptCount(turnId));
++          return {
++            kind: "ok",
++            status: turn.status,
++            chunks: chunks.map((chunk) => ({
++              seq: chunk.seq,
++              attemptId: chunk.attempt_id,
++              text: chunk.text,
++            })),
++            text,
++            attempts,
++          } as const;
++        });
++
++        return WorkflowOwnership.of({
++          ownerId: config.ownerId,
++          processId: config.processId,
++          accept,
++          stop,
++          retry: (turnId) => start(turnId, "retry"),
++          regenerate: (turnId) => start(turnId, "regenerate"),
++          append: (input) => run(Db.appendChunk({ ...input, ownerId: config.ownerId })),
++          read,
++          history: run(Db.history()),
++          stats: Effect.gen(function* () {
++            const owner = yield* Ref.get(held);
++            const base = yield* run(Db.stats(config.processId, owner));
++            const workflowEvents = yield* run(WDb.workflowEventCounts());
++            return { ...base, workflowEvents } satisfies WorkflowStats;
++          }),
++          health: Effect.gen(function* () {
++            const lease = yield* run(Db.leaseInfo());
++            const current = yield* Ref.get(held);
++            // Keep the stale belief until another owner actually takes the row.
++            // That is what makes a paused owner still report owner=true just
++            // after its lease is expired, then notice the takeover.
++            const owns = current && lease?.owner_id === config.ownerId;
++            if (current && !owns) yield* Ref.set(held, false);
++            return {
++              owner: owns,
++              leaseOwner: lease?.owner_id ?? null,
++              leaseExpiresAt: lease?.expires_at ?? null,
++            };
++          }),
++          recover: () =>
++            Effect.gen(function* () {
++              // In-memory mode deliberately has no persisted run to recover.
++              if (config.mode === "memory") return 0;
++              const turns = yield* run(WDb.runningTurns());
++              for (const turn of turns) {
++                yield* launch(turn.turnId, turn.attemptId);
++              }
++              return turns.length;
++            }),
++          pauseLease: (value) => Ref.set(paused, value),
++          expireLease: run(Db.forceExpireLease(config.ownerId)),
++        });
++      }),
++    );
++  }
++}
++
++export type { TurnStatus };
+diff --git a/spikes/12-turn-ownership/workflow-scenario.ts b/spikes/12-turn-ownership/workflow-scenario.ts
+new file mode 100644
+index 0000000..ad897a7
+--- /dev/null
++++ b/spikes/12-turn-ownership/workflow-scenario.ts
+@@ -0,0 +1,624 @@
++// Crash-point comparison for the Workflow variant. Every case kills a real
++// child process with SIGKILL, restarts against the same disposable PostgreSQL,
++// and counts provider starts from each process's independent JSONL log. The
++// workflow audit table shows which activity bodies re-ran.
++import assert from "node:assert/strict";
++import { execFileSync, spawn, type ChildProcess } from "node:child_process";
++import { once } from "node:events";
++import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { resolve } from "node:path";
++
++const here = import.meta.dirname;
++const root = resolve(here, "../..");
++const project = `smartex-workflow-${crypto.randomUUID()}`;
++const runDir = resolve(root, ".test-results", project);
++mkdirSync(runDir, { recursive: true });
++
++const compose = (...args: string[]) =>
++  execFileSync(
++    "docker",
++    [
++      "compose",
++      "--progress",
++      "quiet",
++      "--env-file",
++      "/dev/null",
++      "-p",
++      project,
++      "-f",
++      "infra/compose.yaml",
++      ...args,
++    ],
++    { cwd: root, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
++  ).trim();
++
++const db = (query: string) =>
++  compose("exec", "-T", "db", "psql", "-U", "smartex", "-d", "smartex", "-tAc", query).trim();
++const dbCount = (query: string) => Number(db(query));
++const sleep = (ms: number) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
++
++interface ServerHandle {
++  readonly name: string;
++  readonly child: ChildProcess;
++  readonly url: string;
++  readonly processId: string;
++  readonly ownerId: string;
++  readonly pid: number;
++  readonly owner: boolean;
++  readonly mode: string;
++  readonly events: string;
++  readonly log: string;
++  dead: boolean;
++}
++
++interface StartOptions {
++  readonly owner: string;
++  readonly mode?: "durable" | "memory" | "naive";
++  readonly leaseTtlMs?: number;
++  readonly dispatchDelayMs?: number;
++  readonly finalizeDelayMs?: number;
++}
++
++function startWorkflow(name: string, dbPort: number, options: StartOptions): Promise<ServerHandle> {
++  const events = resolve(runDir, `${name}.events.jsonl`);
++  const log = resolve(runDir, `${name}.log`);
++  const child = spawn(
++    process.execPath,
++    [
++      resolve(here, "workflow-server.ts"),
++      "--db-port",
++      String(dbPort),
++      "--events",
++      events,
++      "--lease-ttl",
++      String(options.leaseTtlMs ?? 1200),
++      "--owner",
++      options.owner,
++      "--mode",
++      options.mode ?? "durable",
++      "--dispatch-delay-ms",
++      String(options.dispatchDelayMs ?? 0),
++      "--finalize-delay-ms",
++      String(options.finalizeDelayMs ?? 0),
++    ],
++    { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
++  );
++  const out = createWriteStream(log);
++  child.stdout?.pipe(out);
++  child.stderr?.pipe(out);
++  return new Promise((resolveStart, reject) => {
++    let buffer = "";
++    let settled = false;
++    const fail = (error: Error) => {
++      if (settled) return;
++      settled = true;
++      child.kill("SIGKILL");
++      reject(error);
++    };
++    const timer = setTimeout(() => {
++      fail(new Error(`server ${name} did not print READY\n${readFileSync(log, "utf8")}`));
++    }, 20_000);
++    child.stdout?.setEncoding("utf8");
++    child.stdout?.on("data", (chunk: string) => {
++      buffer += chunk;
++      let index = buffer.indexOf("\n");
++      while (index >= 0) {
++        const line = buffer.slice(0, index);
++        buffer = buffer.slice(index + 1);
++        if (line.startsWith("READY ")) {
++          const info = JSON.parse(line.slice(6)) as {
++            url: string;
++            processId: string;
++            ownerId: string;
++            pid: number;
++            owner: boolean;
++            mode: string;
++          };
++          if (!settled) {
++            settled = true;
++            clearTimeout(timer);
++            resolveStart({ name, child, events, log, dead: false, ...info });
++          }
++        }
++        index = buffer.indexOf("\n");
++      }
++    });
++    child.once("exit", (code, signal) => {
++      if (settled) return;
++      fail(new Error(`server ${name} exited before READY: ${code ?? signal}`));
++    });
++  });
++}
++
++async function stopServer(handle: ServerHandle) {
++  if (handle.dead) return;
++  handle.dead = true;
++  const exited = once(handle.child, "exit");
++  handle.child.kill("SIGTERM");
++  await Promise.race([exited, sleep(3000)]);
++  if (handle.child.exitCode === null && handle.child.signalCode === null) {
++    handle.child.kill("SIGKILL");
++    await Promise.race([exited, sleep(1000)]);
++  }
++}
++
++async function killServer(handle: ServerHandle) {
++  if (handle.dead) return;
++  handle.dead = true;
++  const exited = once(handle.child, "exit");
++  handle.child.kill("SIGKILL");
++  const [, signal] = await exited;
++  assert.equal(signal, "SIGKILL", `server ${handle.name} killed by SIGKILL`);
++}
++
++interface Reply<T = unknown> {
++  readonly status: number;
++  readonly body: T;
++}
++
++async function call<T = unknown>(
++  handle: ServerHandle,
++  method: string,
++  path: string,
++  body?: unknown,
++): Promise<Reply<T>> {
++  const response = await fetch(`${handle.url}${path}`, {
++    method,
++    headers: body === undefined ? undefined : { "content-type": "application/json" },
++    body: body === undefined ? undefined : JSON.stringify(body),
++  });
++  const text = await response.text();
++  return { status: response.status, body: (text ? JSON.parse(text) : null) as T };
++}
++
++interface TurnView {
++  turnId: string;
++  messageId: string;
++  status: string;
++  text: string;
++  attempts: Array<{ attemptId: string; status: string; processId: string }>;
++  chunks: Array<{ seq: number; attemptId: string; text: string }>;
++}
++
++async function turns(handle: ServerHandle) {
++  return (await call<{ turns: TurnView[] }>(handle, "GET", "/api/turns")).body.turns;
++}
++
++async function turnFor(handle: ServerHandle, messageId: string) {
++  return (await turns(handle)).filter((turn) => turn.messageId === messageId).at(-1);
++}
++
++async function until<T>(
++  label: string,
++  check: () => Promise<T | undefined | false>,
++  timeoutMs = 12_000,
++): Promise<T> {
++  const deadline = Date.now() + timeoutMs;
++  while (Date.now() < deadline) {
++    const value = await check();
++    if (value) return value;
++    await sleep(50);
++  }
++  throw new Error(`Timed out waiting for ${label}`);
++}
++
++const accept = (
++  handle: ServerHandle,
++  input: { messageId: string; conversationId: string; text: string; chunkDelayMs: number },
++) =>
++  call<{ turnId: string; attemptId: string; status: string; reused: boolean }>(
++    handle,
++    "POST",
++    "/api/messages",
++    input,
++  );
++
++const chunk = (attempt: number, index: 1 | 2 | 3) =>
++  `attempt ${attempt} chunk ${index}.${index < 3 ? " " : ""}`;
++const full = (attempt: number) =>
++  [1, 2, 3].map((index) => chunk(attempt, index as 1 | 2 | 3)).join("");
++
++const eventsFor = (path: string, turnId: string, kind: string) => {
++  try {
++    return readFileSync(path, "utf8")
++      .split("\n")
++      .filter(Boolean)
++      .map(
++        (line) =>
++          JSON.parse(line) as {
++            kind: string;
++            turnId: string;
++            seq?: number;
++            text?: string;
++            at?: string;
++          },
++      )
++      .filter((event) => event.kind === kind && event.turnId === turnId);
++  } catch {
++    return [];
++  }
++};
++
++const starts = (path: string, turnId: string) => eventsFor(path, turnId, "start").length;
++
++const audit = (processId: string, activity: string, event: string) =>
++  dbCount(
++    `select count(*) from workflow_audit where process_id = '${processId}' and activity = '${activity}' and event = '${event}'`,
++  );
++
++const checks: Array<{ name: string; detail: string }> = [];
++const observed: Record<string, unknown> = {};
++function ok(name: string, detail: string) {
++  checks.push({ name, detail });
++  console.log(`ok - ${name}: ${detail}`);
++}
++
++const servers: ServerHandle[] = [];
++let dbPort = 0;
++
++try {
++  console.log(`Diagnostics: ${runDir}`);
++  compose("up", "-d", "--wait", "--wait-timeout", "60");
++  dbPort = Number(compose("port", "db", "5432").split(":").at(-1));
++
++  // A. Kill before the provider is dispatched. The workflow run message is
++  // already durable; the restarted process adopts the undispatched attempt and
++  // starts the provider exactly once.
++  {
++    const first = await startWorkflow("a1", dbPort, {
++      owner: "wf-a1",
++      dispatchDelayMs: 1200,
++    });
++    servers.push(first);
++    const messageId = `a-${crypto.randomUUID()}`;
++    const accepted = await accept(first, {
++      messageId,
++      conversationId: "a",
++      text: "a",
++      chunkDelayMs: 100,
++    });
++    assert.equal(accepted.status, 200);
++    await sleep(250);
++    assert.equal(starts(first.events, accepted.body.turnId), 0);
++    await killServer(first);
++
++    const second = await startWorkflow("a2", dbPort, { owner: "wf-a1" });
++    servers.push(second);
++    const completed = await until("A completed after replay", async () => {
++      const turn = await turnFor(second, messageId);
++      return turn?.status === "completed" ? turn : undefined;
++    });
++    assert.equal(completed.text, full(1));
++    assert.equal(completed.attempts.length, 1);
++    assert.equal(completed.attempts[0]!.status, "completed");
++    assert.equal(starts(first.events, completed.turnId), 0);
++    assert.equal(starts(second.events, completed.turnId), 1);
++    assert.equal(audit(second.processId, "generate", "provider-start"), 1);
++    observed.preDispatch = {
++      killedBeforeDispatch: true,
++      startsInKilledProcess: starts(first.events, completed.turnId),
++      startsInRestartedProcess: starts(second.events, completed.turnId),
++      chunks: completed.chunks.length,
++      text: completed.text,
++      status: completed.status,
++      attempts: completed.attempts.length,
++    };
++    ok(
++      "kill before dispatch",
++      `0 starts before kill, 1 after replay, completed, ${completed.chunks.length} chunks`,
++    );
++    await stopServer(second);
++  }
++
++  // B. Kill after the provider logged its start but before the first chunk
++  // commit. The replayed activity sees the provider marker and refuses a second
++  // call; the turn is interrupted and only an explicit retry starts attempt 2.
++  {
++    const first = await startWorkflow("b1", dbPort, { owner: "wf-b1" });
++    servers.push(first);
++    const messageId = `b-${crypto.randomUUID()}`;
++    const accepted = await accept(first, {
++      messageId,
++      conversationId: "b",
++      text: "b",
++      chunkDelayMs: 700,
++    });
++    assert.equal(accepted.status, 200);
++    const turnId = accepted.body.turnId;
++    await until("B provider start", async () => (starts(first.events, turnId) >= 1 ? true : false));
++    assert.equal(dbCount(`select count(*) from chunks where turn_id = '${turnId}'`), 0);
++    await killServer(first);
++
++    const second = await startWorkflow("b2", dbPort, { owner: "wf-b1" });
++    servers.push(second);
++    const interrupted = await until("B interrupted after replay", async () => {
++      const turn = await turnFor(second, messageId);
++      return turn?.status === "interrupted" ? turn : undefined;
++    });
++    assert.equal(interrupted.text, "");
++    assert.equal(interrupted.chunks.length, 0);
++    assert.equal(interrupted.attempts.length, 1);
++    assert.equal(interrupted.attempts[0]!.status, "interrupted");
++    assert.equal(starts(first.events, turnId), 1);
++    assert.equal(starts(second.events, turnId), 0);
++    assert.equal(audit(second.processId, "generate", "already-dispatched"), 1);
++
++    const retry = await call<{ attemptId: string; attemptNumber: number }>(
++      second,
++      "POST",
++      `/api/turns/${turnId}/retry`,
++    );
++    assert.equal(retry.status, 200);
++    assert.equal(retry.body.attemptNumber, 2);
++    const completed = await until("B completed after explicit retry", async () => {
++      const turn = await turnFor(second, messageId);
++      return turn?.status === "completed" ? turn : undefined;
++    });
++    assert.equal(completed.text, full(2));
++    assert.equal(completed.attempts.length, 2);
++    assert.equal(starts(second.events, turnId), 1);
++    observed.preFirstCommit = {
++      startsInKilledProcess: starts(first.events, turnId),
++      startsInRestartedProcessBeforeRetry: 0,
++      statusAfterReplay: interrupted.status,
++      lostText: true,
++      textAfterReplay: interrupted.text,
++      alreadyDispatched: audit(second.processId, "generate", "already-dispatched"),
++      retryAttemptNumber: retry.body.attemptNumber,
++      statusAfterRetry: completed.status,
++      textAfterRetry: completed.text,
++      startsAfterRetry: starts(second.events, turnId),
++    };
++    ok(
++      "kill after provider start before first commit",
++      `1 start, 0 after replay, interrupted with no text, explicit retry starts attempt 2`,
++    );
++    await stopServer(second);
++  }
++
++  // C. Kill after the last chunk committed but before finalization. `generate`
++  // completed and is memoized; only `finalize` replays. The turn completes with
++  // the original three chunks and no new provider call.
++  {
++    const first = await startWorkflow("c1", dbPort, {
++      owner: "wf-c1",
++      finalizeDelayMs: 1200,
++    });
++    servers.push(first);
++    const messageId = `c-${crypto.randomUUID()}`;
++    const accepted = await accept(first, {
++      messageId,
++      conversationId: "c",
++      text: "c",
++      chunkDelayMs: 50,
++    });
++    assert.equal(accepted.status, 200);
++    const turnId = accepted.body.turnId;
++    await until("C three committed chunks", async () =>
++      dbCount(`select count(*) from chunks where turn_id = '${turnId}'`) === 3 ? true : false,
++    );
++    await until("C finalize entered", async () =>
++      audit(first.processId, "finalize", "enter") === 1 ? true : false,
++    );
++    await killServer(first);
++
++    const second = await startWorkflow("c2", dbPort, { owner: "wf-c1" });
++    servers.push(second);
++    const completed = await until("C completed after finalize replay", async () => {
++      const turn = await turnFor(second, messageId);
++      return turn?.status === "completed" ? turn : undefined;
++    });
++    assert.equal(completed.text, full(1));
++    assert.equal(completed.chunks.length, 3);
++    assert.equal(completed.attempts.length, 1);
++    assert.equal(completed.attempts[0]!.status, "completed");
++    assert.equal(starts(first.events, turnId), 1);
++    assert.equal(starts(second.events, turnId), 0);
++    assert.equal(audit(second.processId, "generate", "enter"), 0);
++    assert.equal(audit(second.processId, "finalize", "enter"), 1);
++    observed.postLastCommit = {
++      startsInKilledProcess: starts(first.events, turnId),
++      startsInRestartedProcess: starts(second.events, turnId),
++      generateReplaysInRestartedProcess: audit(second.processId, "generate", "enter"),
++      finalizeReplaysInRestartedProcess: audit(second.processId, "finalize", "enter"),
++      chunks: completed.chunks.length,
++      text: completed.text,
++      status: completed.status,
++    };
++    ok(
++      "kill after last commit before finalization",
++      `generate memoized, finalize replayed, completed with 3 chunks, 0 new starts`,
++    );
++    await stopServer(second);
++  }
++
++  // D. Negative control. The naive activity has no provider marker and no
++  // replay check. After one committed chunk, the replay starts the provider
++  // again and appends from the current max sequence, repeating visible text.
++  {
++    const first = await startWorkflow("d1", dbPort, { owner: "wf-d1", mode: "naive" });
++    servers.push(first);
++    const messageId = `d-${crypto.randomUUID()}`;
++    const accepted = await accept(first, {
++      messageId,
++      conversationId: "d",
++      text: "d",
++      chunkDelayMs: 600,
++    });
++    assert.equal(accepted.status, 200);
++    const turnId = accepted.body.turnId;
++    await until("D first committed chunk", async () =>
++      dbCount(`select count(*) from chunks where turn_id = '${turnId}'`) >= 1 ? true : false,
++    );
++    const committedBeforeKill = dbCount(`select count(*) from chunks where turn_id = '${turnId}'`);
++    await killServer(first);
++
++    const second = await startWorkflow("d2", dbPort, { owner: "wf-d1", mode: "naive" });
++    servers.push(second);
++    const completed = await until("D completed after naive replay", async () => {
++      const turn = await turnFor(second, messageId);
++      return turn?.status === "completed" ? turn : undefined;
++    });
++    const repeated = completed.text.split(chunk(1, 1)).length - 1;
++    assert.equal(starts(first.events, turnId), 1);
++    assert.equal(starts(second.events, turnId), 1);
++    assert.ok(completed.text.length > full(1).length, "naive replay appended text");
++    assert.ok(repeated >= 2, "naive replay repeated the first chunk");
++    assert.equal(audit(second.processId, "naive-generate", "provider-start"), 1);
++    observed.naiveReplay = {
++      committedBeforeKill,
++      startsInKilledProcess: starts(first.events, turnId),
++      startsInRestartedProcess: starts(second.events, turnId),
++      totalStarts: starts(first.events, turnId) + starts(second.events, turnId),
++      chunksAfterReplay: completed.chunks.length,
++      firstChunkOccurrences: repeated,
++      textAfterReplay: completed.text,
++      status: completed.status,
++    };
++    ok(
++      "naive replay repeats the provider and visible text",
++      `2 provider starts, ${completed.chunks.length} chunks, first chunk repeated ${repeated} times`,
++    );
++    await stopServer(second);
++  }
++
++  // E. Stop in the Workflow variant. Stop marks the turn before interrupting the
++  // workflow, so the activity cannot commit a late chunk and no retry is made.
++  {
++    const server = await startWorkflow("e1", dbPort, { owner: "wf-e1" });
++    servers.push(server);
++    const messageId = `e-${crypto.randomUUID()}`;
++    const accepted = await accept(server, {
++      messageId,
++      conversationId: "e",
++      text: "e",
++      chunkDelayMs: 500,
++    });
++    assert.equal(accepted.status, 200);
++    const turnId = accepted.body.turnId;
++    await until("E first chunk", async () =>
++      dbCount(`select count(*) from chunks where turn_id = '${turnId}'`) >= 1 ? true : false,
++    );
++    const stop = await call<{ stopped: boolean; status: string }>(
++      server,
++      "POST",
++      `/api/turns/${turnId}/stop`,
++    );
++    assert.equal(stop.body.stopped, true);
++    const stopped = await until("E stopped", async () => {
++      const turn = await turnFor(server, messageId);
++      return turn?.status === "stopped" ? turn : undefined;
++    });
++    assert.equal(stopped.text, chunk(1, 1));
++    assert.equal(stopped.attempts[0]!.status, "stopped");
++    const late = await call<{ outcome: string }>(server, "POST", "/api/debug/append", {
++      turnId,
++      attemptId: stopped.attempts[0]!.attemptId,
++      seq: 2,
++      text: "late write after stop",
++    });
++    assert.equal(late.body.outcome, "turn_not_running");
++    await sleep(700);
++    const after = (await turnFor(server, messageId))!;
++    assert.equal(after.chunks.length, 1);
++    assert.equal(starts(server.events, turnId), 1);
++    observed.stop = {
++      stopped: stop.body.stopped,
++      status: after.status,
++      text: after.text,
++      chunks: after.chunks.length,
++      lateWrite: late.body.outcome,
++      starts: starts(server.events, turnId),
++    };
++    ok(
++      "Stop keeps the partial and rejects the late write",
++      `stopped with 1 chunk, late write ${late.body.outcome}, 1 start`,
++    );
++    await stopServer(server);
++  }
++
++  // F. In-memory control. The engine has no persisted run, so a restart can
++  // only interrupt the SQL row; it cannot replay the workflow. The same crash
++  // under the durable engine replayed `generate` or `finalize`.
++  {
++    const first = await startWorkflow("f1", dbPort, { owner: "wf-f1", mode: "memory" });
++    servers.push(first);
++    const normalId = `f-normal-${crypto.randomUUID()}`;
++    const normal = await accept(first, {
++      messageId: normalId,
++      conversationId: "f-normal",
++      text: "f-normal",
++      chunkDelayMs: 50,
++    });
++    assert.equal(normal.status, 200);
++    const normalTurn = await until("F in-memory normal completion", async () => {
++      const turn = await turnFor(first, normalId);
++      return turn?.status === "completed" ? turn : undefined;
++    });
++    assert.equal(normalTurn.text, full(1));
++
++    const messageId = `f-${crypto.randomUUID()}`;
++    const accepted = await accept(first, {
++      messageId,
++      conversationId: "f",
++      text: "f",
++      chunkDelayMs: 700,
++    });
++    assert.equal(accepted.status, 200);
++    const turnId = accepted.body.turnId;
++    await until("F provider start", async () => (starts(first.events, turnId) >= 1 ? true : false));
++    assert.equal(dbCount(`select count(*) from chunks where turn_id = '${turnId}'`), 0);
++    await killServer(first);
++
++    const second = await startWorkflow("f2", dbPort, { owner: "wf-f2", mode: "memory" });
++    servers.push(second);
++    const interrupted = await until("F interrupted after memory restart", async () => {
++      const turn = await turnFor(second, messageId);
++      return turn?.status === "interrupted" ? turn : undefined;
++    });
++    assert.equal(interrupted.text, "");
++    assert.equal(interrupted.chunks.length, 0);
++    assert.equal(interrupted.attempts.length, 1);
++    assert.equal(starts(second.events, turnId), 0);
++    assert.equal(audit(second.processId, "generate", "enter"), 0);
++    observed.inMemoryControl = {
++      normalCompletion: normalTurn.status,
++      startsInKilledProcess: starts(first.events, turnId),
++      startsInRestartedProcess: starts(second.events, turnId),
++      statusAfterRestart: interrupted.status,
++      textAfterRestart: interrupted.text,
++      chunksAfterRestart: interrupted.chunks.length,
++      workflowReplayInRestartedProcess: audit(second.processId, "generate", "enter"),
++    };
++    ok(
++      "in-memory engine cannot replay after restart",
++      `0 starts and 0 generate replays after restart, SQL turn interrupted`,
++    );
++    await stopServer(second);
++  }
++
++  writeFileSync(
++    resolve(runDir, "observed.json"),
++    `${JSON.stringify({ runAt: new Date().toISOString(), project, checks, observed }, null, 2)}\n`,
++  );
++  console.log(`\n${checks.length} checks passed. Diagnostics: ${runDir}`);
++} catch (error) {
++  console.error(error);
++  writeFileSync(
++    resolve(runDir, "observed.json"),
++    `${JSON.stringify(
++      { runAt: new Date().toISOString(), project, error: String(error), checks, observed },
++      null,
++      2,
++    )}\n`,
++  );
++  process.exitCode = 1;
++} finally {
++  for (const handle of servers) await stopServer(handle);
++  try {
++    compose("down", "-v");
++  } catch (error) {
++    console.error("cleanup failed", error);
++    process.exitCode = 1;
++  }
++}
+diff --git a/spikes/12-turn-ownership/workflow-server.ts b/spikes/12-turn-ownership/workflow-server.ts
+new file mode 100644
+index 0000000..7e91400
+--- /dev/null
++++ b/spikes/12-turn-ownership/workflow-server.ts
+@@ -0,0 +1,354 @@
++// HTTP surface for the Workflow variant. It keeps the same routes and JSON as
++// server.ts. The only execution difference is that accept/retry/regenerate
++// dispatch a durable Workflow instead of forking a fiber, and Stop interrupts
++// that execution after marking the turn stopped.
++import { once } from "node:events";
++import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
++import { ClusterWorkflowEngine, SingleRunner } from "effect/cluster";
++import { Digest } from "effect/crypto";
++import { Effect, Layer, ManagedRuntime, Schedule, Stream } from "effect";
++import { WorkflowEngine } from "effect/workflow";
++import { database, migrate } from "./database.ts";
++import { decodeAppendInput, decodeMessageInput, type DeliveryEvent } from "./domain.ts";
++import { NaiveTurnWorkflow, runNaiveTurnWorkflow, runTurnWorkflow, TurnWorkflow, type WorkflowConfig } from "./workflow.ts";
++import { migrateWorkflow } from "./workflow-database.ts";
++import { WorkflowOwnership, type WorkflowMode } from "./workflow-ownership.ts";
++
++const arg = (name: string, fallback?: string): string => {
++  const index = process.argv.indexOf(`--${name}`);
++  if (index >= 0) {
++    const value = process.argv[index + 1];
++    if (value !== undefined) return value;
++  }
++  if (fallback !== undefined) return fallback;
++  throw new Error(`Missing --${name}`);
++};
++
++const dbPort = Number(arg("db-port"));
++const eventsPath = arg("events");
++const leaseTtlMs = Number(arg("lease-ttl", "1200"));
++const mode = arg("mode", "durable") as WorkflowMode;
++const dispatchDelayMs = Number(arg("dispatch-delay-ms", "0"));
++const finalizeDelayMs = Number(arg("finalize-delay-ms", "0"));
++const ownerId = arg("owner", `workflow-owner-${crypto.randomUUID().slice(0, 8)}`);
++const processId = `${ownerId}/pid-${process.pid}`;
++
++const setup = ManagedRuntime.make(database(dbPort));
++await setup.runPromise(migrate);
++await setup.runPromise(migrateWorkflow);
++await setup.dispose();
++
++const workflowConfig: WorkflowConfig = {
++  ownerId,
++  processId,
++  eventsPath,
++  dispatchDelayMs,
++  finalizeDelayMs,
++  leaseTtlMs,
++};
++
++const base = database(dbPort);
++const engineLayer =
++  mode === "memory"
++    ? WorkflowEngine.layerMemory
++    : ClusterWorkflowEngine.layer.pipe(
++        Layer.provide(SingleRunner.layer({ runnerStorage: "memory" })),
++        Layer.orDie,
++      );
++
++const workflowLayer = (mode === "naive" ? NaiveTurnWorkflow : TurnWorkflow).toLayer(
++  (payload, executionId) =>
++    mode === "naive"
++      ? runNaiveTurnWorkflow(payload, executionId, workflowConfig)
++      : runTurnWorkflow(payload, executionId, workflowConfig),
++);
++
++const app = Layer.mergeAll(
++  WorkflowOwnership.layer({
++    ownerId,
++    processId,
++    eventsPath,
++    leaseTtlMs,
++    renewIntervalMs: Math.max(100, Math.floor(leaseTtlMs / 4)),
++    mode,
++  }),
++  workflowLayer,
++).pipe(
++  Layer.provideMerge(engineLayer),
++  Layer.provide(base),
++  Layer.provide(Digest.layerWebCrypto),
++);
++
++const runtime = ManagedRuntime.make(app);
++
++const startup = await runtime.runPromise(
++  Effect.gen(function* () {
++    const ownership = yield* WorkflowOwnership;
++    const health = yield* ownership.health;
++    // The standby must report READY before it owns the lease. Recovery runs in
++    // the background and starts only after this process acquires ownership.
++    if (health.owner) {
++      const recovered = yield* ownership.recover();
++      return { recovered, health: yield* ownership.health };
++    }
++    return { recovered: 0, health };
++  }),
++);
++
++runtime.runFork(
++  Effect.gen(function* () {
++    const ownership = yield* WorkflowOwnership;
++    while (!(yield* ownership.health).owner) {
++      yield* Effect.sleep("100 millis");
++    }
++    const recovered = yield* ownership.recover();
++    yield* Effect.logInfo("startup recovery", { recovered });
++  }),
++);
++
++const json = (res: ServerResponse, status: number, body: unknown) => {
++  res.writeHead(status, { "Content-Type": "application/json" });
++  res.end(JSON.stringify(body));
++};
++
++const readBody = async (req: IncomingMessage) => {
++  let raw = "";
++  req.setEncoding("utf8");
++  for await (const chunk of req) {
++    raw += chunk;
++    if (raw.length > 100_000) throw new Error("Body too large");
++  }
++  return JSON.parse(raw) as unknown;
++};
++
++const sendEvent = (res: ServerResponse, event: string, data: unknown) => {
++  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
++};
++
++const server = createServer(async (req, res) => {
++  try {
++    const url = new URL(req.url ?? "/", "http://127.0.0.1");
++    const parts = url.pathname.split("/").filter(Boolean);
++    const method = req.method ?? "GET";
++
++    if (method === "GET" && url.pathname === "/api/health") {
++      const health = await runtime.runPromise(
++        Effect.gen(function* () {
++          const ownership = yield* WorkflowOwnership;
++          return {
++            ...(yield* ownership.health),
++            processId,
++            ownerId,
++            pid: process.pid,
++            mode,
++          };
++        }),
++      );
++      return json(res, 200, health);
++    }
++
++    if (method === "GET" && url.pathname === "/api/stats") {
++      const stats = await runtime.runPromise(
++        Effect.gen(function* () {
++          const ownership = yield* WorkflowOwnership;
++          return yield* ownership.stats;
++        }),
++      );
++      return json(res, 200, stats);
++    }
++
++    if (method === "GET" && url.pathname === "/api/turns") {
++      const history = await runtime.runPromise(
++        Effect.gen(function* () {
++          const ownership = yield* WorkflowOwnership;
++          return yield* ownership.history;
++        }),
++      );
++      return json(res, 200, history);
++    }
++
++    if (method === "POST" && url.pathname === "/api/messages") {
++      let input;
++      try {
++        input = decodeMessageInput(await readBody(req));
++      } catch {
++        return json(res, 400, { error: "invalid_message" });
++      }
++      const result = await runtime.runPromise(
++        Effect.gen(function* () {
++          const ownership = yield* WorkflowOwnership;
++          return yield* ownership.accept(input);
++        }),
++      );
++      if (result.kind === "not_owner") return json(res, 409, { error: "not_owner" });
++      return json(res, 200, {
++        messageId: result.messageId,
++        turnId: result.turnId,
++        attemptId: result.attemptId,
++        status: result.status,
++        reused: result.kind === "existing",
++      });
++    }
++
++    if (parts[0] === "api" && parts[1] === "turns" && parts[2]) {
++      const turnId = parts[2];
++
++      if (method === "GET" && parts[3] === "events") {
++        const cursor = Number(url.searchParams.get("cursor") ?? 0);
++        res.writeHead(200, {
++          "Content-Type": "text/event-stream",
++          "Cache-Control": "no-cache",
++          Connection: "keep-alive",
++        });
++        let position = Number.isFinite(cursor) ? cursor : 0;
++        const reads = Stream.fromEffectSchedule(
++          Effect.suspend(() =>
++            Effect.gen(function* () {
++              const ownership = yield* WorkflowOwnership;
++              return yield* ownership.read(turnId, position);
++            }),
++          ),
++          Schedule.spaced("50 millis"),
++        ).pipe(Stream.takeUntil((read) => read.kind === "missing" || read.status !== "running"));
++        await runtime
++          .runPromise(
++            reads.pipe(
++              Stream.runForEach((read) =>
++                Effect.gen(function* () {
++                  if (res.destroyed) return yield* Effect.interrupt;
++                  if (read.kind === "missing") {
++                    sendEvent(res, "missing", { turnId });
++                    return;
++                  }
++                  for (const chunk of read.chunks) {
++                    position = Math.max(position, chunk.seq);
++                    sendEvent(res, "delta", {
++                      type: "delta",
++                      seq: chunk.seq,
++                      attemptId: chunk.attemptId,
++                      text: chunk.text,
++                    } satisfies DeliveryEvent);
++                  }
++                  if (read.status && read.status !== "running") {
++                    sendEvent(res, "status", {
++                      type: "status",
++                      status: read.status,
++                      text: read.text,
++                      attempts: read.attempts,
++                    } satisfies DeliveryEvent);
++                  }
++                }),
++              ),
++            ),
++          )
++          .catch(() => undefined);
++        if (!res.writableEnded && !res.destroyed) res.end();
++        return;
++      }
++
++      if (method === "POST" && parts[3] === "stop") {
++        const result = await runtime.runPromise(
++          Effect.gen(function* () {
++            const ownership = yield* WorkflowOwnership;
++            return yield* ownership.stop(turnId);
++          }),
++        );
++        if (result.kind === "not_owner") return json(res, 409, { error: "not_owner" });
++        if (result.kind === "not_found") return json(res, 404, { error: "not_found" });
++        if (result.kind === "stopped") return json(res, 200, { stopped: true, status: "stopped" });
++        return json(res, 200, { stopped: false, status: result.status });
++      }
++
++      if (method === "POST" && (parts[3] === "retry" || parts[3] === "regenerate")) {
++        const result = await runtime.runPromise(
++          Effect.gen(function* () {
++            const ownership = yield* WorkflowOwnership;
++            return yield* parts[3] === "retry" ? ownership.retry(turnId) : ownership.regenerate(turnId);
++          }),
++        );
++        if (result.kind === "not_owner") return json(res, 409, { error: "not_owner" });
++        if (result.kind === "not_found") return json(res, 404, { error: "not_found" });
++        if (result.kind === "invalid")
++          return json(res, 409, { error: "invalid_transition", status: result.status });
++        return json(res, 200, {
++          turnId: result.turnId,
++          attemptId: result.attemptId,
++          attemptNumber: result.attemptNumber,
++        });
++      }
++    }
++
++    if (method === "POST" && url.pathname === "/api/debug/append") {
++      let input;
++      try {
++        input = decodeAppendInput(await readBody(req));
++      } catch {
++        return json(res, 400, { error: "invalid_append" });
++      }
++      const outcome = await runtime.runPromise(
++        Effect.gen(function* () {
++          const ownership = yield* WorkflowOwnership;
++          return yield* ownership.append(input);
++        }),
++      );
++      return json(res, 200, { outcome });
++    }
++
++    if (method === "POST" && url.pathname === "/api/debug/lease/pause") {
++      const body = (await readBody(req)) as { paused?: boolean };
++      await runtime.runPromise(
++        Effect.gen(function* () {
++          const ownership = yield* WorkflowOwnership;
++          return yield* ownership.pauseLease(body.paused === true);
++        }),
++      );
++      return json(res, 200, { paused: body.paused === true });
++    }
++
++    if (method === "POST" && url.pathname === "/api/debug/lease/expire") {
++      await runtime.runPromise(
++        Effect.gen(function* () {
++          const ownership = yield* WorkflowOwnership;
++          return yield* ownership.expireLease;
++        }),
++      );
++      return json(res, 200, { expired: true });
++    }
++
++    return json(res, 404, { error: "not_found" });
++  } catch (error) {
++    console.error("request failed", error);
++    if (!res.headersSent) json(res, 500, { error: "internal" });
++    else if (!res.destroyed) res.end();
++  }
++});
++
++server.listen(Number(arg("port", "0")), "127.0.0.1");
++await once(server, "listening");
++const address = server.address();
++if (!address || typeof address === "string") throw new Error("No TCP listener");
++
++console.log(
++  `READY ${JSON.stringify({
++    url: `http://127.0.0.1:${address.port}`,
++    processId,
++    ownerId,
++    pid: process.pid,
++    owner: startup.health.owner,
++    leaseOwner: startup.health.leaseOwner,
++    mode,
++    recovered: startup.recovered,
++  })}`,
++);
++
++let closing = false;
++const shutdown = async () => {
++  if (closing) return;
++  closing = true;
++  server.close();
++  server.closeAllConnections();
++  await runtime.dispose();
++  process.exit(0);
++};
++process.on("SIGTERM", shutdown);
++process.on("SIGINT", shutdown);
+diff --git a/spikes/12-turn-ownership/workflow.ts b/spikes/12-turn-ownership/workflow.ts
+new file mode 100644
+index 0000000..3aa38c1
+--- /dev/null
++++ b/spikes/12-turn-ownership/workflow.ts
+@@ -0,0 +1,299 @@
++// Workflow definitions for the turn spike. The workflow body is a plain Effect:
++// the lease claim at the top re-runs on every replay, while activity results are
++// memoized by the engine. `generate` is one activity, so a crash after the
++// provider started replays its body; the provider marker in PostgreSQL is what
++// stops that replay from making a second call. `finalize` is a separate activity
++// so a crash after the last committed chunk can replay finalization without
++// regenerating text.
++import { Effect, Schema, Stream } from "effect";
++import { Activity, Workflow } from "effect/workflow";
++import * as Db from "./database.ts";
++import type { AppendOutcome } from "./domain.ts";
++import { scripted } from "./provider.ts";
++import * as WDb from "./workflow-database.ts";
++
++export interface WorkflowConfig {
++  readonly ownerId: string;
++  readonly processId: string;
++  readonly eventsPath: string;
++  readonly dispatchDelayMs: number;
++  readonly finalizeDelayMs: number;
++  readonly leaseTtlMs: number;
++}
++
++export interface WorkflowInput {
++  readonly turnId: string;
++  readonly attemptId: string;
++}
++
++export const TurnResult = Schema.Struct({
++  status: Schema.String,
++  text: Schema.String,
++});
++
++const GenerateResult = Schema.Struct({
++  kind: Schema.Literals(["generated", "closed", "not_owner"]),
++  status: Schema.String,
++  text: Schema.String,
++});
++
++class AttemptRejected extends Error {
++  readonly outcome: AppendOutcome;
++  constructor(outcome: AppendOutcome) {
++    super(`Attempt rejected: ${outcome}`);
++    this.outcome = outcome;
++  }
++}
++
++export const TurnWorkflow = Workflow.make("Spike12TurnWorkflow", {
++  payload: {
++    turnId: Schema.String,
++    attemptId: Schema.String,
++  },
++  idempotencyKey: (payload) => `${payload.turnId}:${payload.attemptId}`,
++  success: TurnResult,
++  error: Schema.Never,
++});
++
++export const NaiveTurnWorkflow = Workflow.make("Spike12NaiveTurnWorkflow", {
++  payload: {
++    turnId: Schema.String,
++    attemptId: Schema.String,
++  },
++  idempotencyKey: (payload) => `${payload.turnId}:${payload.attemptId}`,
++  success: TurnResult,
++  error: Schema.Never,
++});
++
++const record = (
++  executionId: string,
++  config: WorkflowConfig,
++  activity: string,
++  event: string,
++  detail?: string,
++) =>
++  WDb.recordWorkflowEvent({
++    executionId,
++    activity,
++    event,
++    processId: config.processId,
++    detail,
++  }).pipe(Effect.orDie);
++
++const append = (input: WorkflowInput, config: WorkflowConfig, seq: number, text: string) =>
++  Effect.gen(function* () {
++    const outcome = yield* Db.appendChunk({
++      turnId: input.turnId,
++      attemptId: input.attemptId,
++      seq,
++      text,
++      ownerId: config.ownerId,
++    }).pipe(Effect.orDie);
++    if (outcome === "committed" || outcome === "duplicate") return;
++    return yield* Effect.fail(new AttemptRejected(outcome));
++  });
++
++const currentText = (turnId: string) => Db.turnText(turnId).pipe(Effect.orDie);
++
++const statusOf = (input: WorkflowInput) =>
++  WDb.attemptInfo(input.turnId, input.attemptId).pipe(
++    Effect.orDie,
++    Effect.map((attempt) => attempt?.status ?? "missing"),
++  );
++
++const makeGenerate = (
++  input: WorkflowInput,
++  config: WorkflowConfig,
++  executionId: string,
++) =>
++  Activity.make({
++    name: "generate",
++    success: GenerateResult,
++    error: Schema.Never,
++    execute: Effect.gen(function* () {
++      yield* record(executionId, config, "generate", "enter");
++      const plan = yield* WDb.turnPlan(input.turnId, input.attemptId).pipe(Effect.orDie);
++      if (!plan) {
++        yield* record(executionId, config, "generate", "missing-plan");
++        return { kind: "closed" as const, status: "missing", text: "" };
++      }
++      const status = yield* statusOf(input);
++      if (status !== "started") {
++        yield* record(executionId, config, "generate", "skip", status);
++        return { kind: "closed" as const, status, text: yield* currentText(input.turnId) };
++      }
++      const mark = yield* WDb.markProviderStarted({
++        turnId: input.turnId,
++        attemptId: input.attemptId,
++        ownerId: config.ownerId,
++      }).pipe(Effect.orDie);
++      if (mark === "not_owner") {
++        yield* record(executionId, config, "generate", "not-owner");
++        return { kind: "not_owner" as const, status, text: yield* currentText(input.turnId) };
++      }
++      if (mark === "closed") {
++        const closedStatus = yield* statusOf(input);
++        yield* record(executionId, config, "generate", "closed", closedStatus);
++        return { kind: "closed" as const, status: closedStatus, text: yield* currentText(input.turnId) };
++      }
++      if (mark === "already") {
++        // The previous process committed the marker but not the activity. Do not
++        // call the provider again; close the attempt and require a new one.
++        yield* record(executionId, config, "generate", "already-dispatched");
++        yield* WDb.interruptAttempt({
++          turnId: input.turnId,
++          attemptId: input.attemptId,
++          ownerId: config.ownerId,
++        }).pipe(Effect.orDie);
++        return { kind: "closed" as const, status: "interrupted", text: yield* currentText(input.turnId) };
++      }
++      yield* record(executionId, config, "generate", "provider-start", `attempt=${plan.attemptNumber}`);
++      const startSeq = yield* Db.maxSeq(input.turnId).pipe(Effect.orDie);
++      const rejected = yield* scripted({
++        processId: config.processId,
++        eventsPath: config.eventsPath,
++        turnId: input.turnId,
++        attemptId: input.attemptId,
++        attemptNumber: plan.attemptNumber,
++        delayMs: plan.chunkDelayMs,
++        startSeq,
++      }).pipe(
++        Stream.runForEach(({ seq, text }) => append(input, config, seq, text)),
++        Effect.as(null),
++        Effect.catch((error) => Effect.succeed(error.outcome)),
++      );
++      if (rejected !== null) {
++        const closedStatus = yield* statusOf(input);
++        yield* record(executionId, config, "generate", "closed", rejected);
++        return { kind: "closed" as const, status: closedStatus, text: yield* currentText(input.turnId) };
++      }
++      yield* record(executionId, config, "generate", "stream-complete");
++      return { kind: "generated" as const, status: "running", text: yield* currentText(input.turnId) };
++    }).pipe(Effect.orDie),
++  });
++
++const makeFinalize = (
++  input: WorkflowInput,
++  config: WorkflowConfig,
++  executionId: string,
++) =>
++  Activity.make({
++    name: "finalize",
++    success: TurnResult,
++    error: Schema.Never,
++    execute: Effect.gen(function* () {
++      yield* record(executionId, config, "finalize", "enter");
++      if (config.finalizeDelayMs > 0) yield* Effect.sleep(config.finalizeDelayMs);
++      const finished = yield* Db.finishAttempt(
++        input.turnId,
++        input.attemptId,
++        "completed",
++        config.ownerId,
++      ).pipe(Effect.orDie);
++      if (finished) {
++        yield* record(executionId, config, "finalize", "completed");
++        return { status: "completed", text: yield* currentText(input.turnId) };
++      }
++      const status = yield* statusOf(input);
++      if (status === "started") {
++        yield* WDb.interruptAttempt({
++          turnId: input.turnId,
++          attemptId: input.attemptId,
++          ownerId: config.ownerId,
++        }).pipe(Effect.orDie);
++      }
++      yield* record(executionId, config, "finalize", "closed", status);
++      return { status: status === "started" ? "interrupted" : status, text: yield* currentText(input.turnId) };
++    }).pipe(Effect.orDie),
++  });
++
++const claim = (config: WorkflowConfig) =>
++  Effect.gen(function* () {
++    let result = yield* WDb.claimForWorkflow(config.ownerId, config.leaseTtlMs).pipe(Effect.orDie);
++    while (!result.claimed) {
++      yield* Effect.sleep("100 millis");
++      result = yield* WDb.claimForWorkflow(config.ownerId, config.leaseTtlMs).pipe(Effect.orDie);
++    }
++    return result;
++  });
++
++export const runTurnWorkflow = (
++  input: WorkflowInput,
++  executionId: string,
++  config: WorkflowConfig,
++) =>
++  Effect.gen(function* () {
++    const claimed = yield* claim(config);
++    yield* record(
++      executionId,
++      config,
++      "workflow",
++      "claimed",
++      `adopted=${claimed.adopted} interrupted=${claimed.interrupted}`,
++    );
++    if (config.dispatchDelayMs > 0) yield* Effect.sleep(config.dispatchDelayMs);
++    const generated = yield* makeGenerate(input, config, executionId);
++    if (generated.kind !== "generated") {
++      return { status: generated.status, text: generated.text };
++    }
++    return yield* makeFinalize(input, config, executionId);
++  });
++
++const makeNaiveGenerate = (
++  input: WorkflowInput,
++  config: WorkflowConfig,
++  executionId: string,
++) =>
++  Activity.make({
++    name: "naive-generate",
++    success: TurnResult,
++    error: Schema.Never,
++    execute: Effect.gen(function* () {
++      yield* record(executionId, config, "naive-generate", "enter");
++      const plan = yield* WDb.turnPlan(input.turnId, input.attemptId).pipe(Effect.orDie);
++      if (!plan) return { status: "missing", text: "" };
++      // Deliberately no provider_started_at check and no marker. The replay
++      // starts the provider again and appends from the current maximum sequence.
++      yield* record(executionId, config, "naive-generate", "provider-start", `attempt=${plan.attemptNumber}`);
++      const startSeq = yield* Db.maxSeq(input.turnId).pipe(Effect.orDie);
++      const rejected = yield* scripted({
++        processId: config.processId,
++        eventsPath: config.eventsPath,
++        turnId: input.turnId,
++        attemptId: input.attemptId,
++        attemptNumber: plan.attemptNumber,
++        delayMs: plan.chunkDelayMs,
++        startSeq,
++      }).pipe(
++        Stream.runForEach(({ seq, text }) => append(input, config, seq, text)),
++        Effect.as(null),
++        Effect.catch((error) => Effect.succeed(error.outcome)),
++      );
++      if (rejected !== null) {
++        yield* record(executionId, config, "naive-generate", "closed", rejected);
++        return { status: yield* statusOf(input), text: yield* currentText(input.turnId) };
++      }
++      yield* Db.finishAttempt(input.turnId, input.attemptId, "completed", config.ownerId).pipe(
++        Effect.orDie,
++      );
++      yield* record(executionId, config, "naive-generate", "completed");
++      return { status: "completed", text: yield* currentText(input.turnId) };
++    }).pipe(Effect.orDie),
++  });
++
++export const runNaiveTurnWorkflow = (
++  input: WorkflowInput,
++  executionId: string,
++  config: WorkflowConfig,
++) =>
++  Effect.gen(function* () {
++    const claimed = yield* claim(config);
++    yield* record(
++      executionId,
++      config,
++      "workflow",
++      "claimed",
++      `adopted=${claimed.adopted} interrupted=${claimed.interrupted}`,
++    );
++    return yield* makeNaiveGenerate(input, config, executionId);
++  });

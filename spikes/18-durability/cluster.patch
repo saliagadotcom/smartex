@@ -1,0 +1,2233 @@
+diff --git a/spikes/12-turn-ownership/cluster/entity.ts b/spikes/12-turn-ownership/cluster/entity.ts
+new file mode 100644
+index 0000000..637d0d2
+--- /dev/null
++++ b/spikes/12-turn-ownership/cluster/entity.ts
+@@ -0,0 +1,207 @@
++// The `Turn` entity. One entity id is one turn, so the cluster's mailbox
++// serializes duplicate receipts and routes every later request to whichever
++// runner owns the shard. Generation is forked into the entity activation scope:
++// it outlives the Accept request but not the shard. Every write goes through the
++// application fence in store.ts; the cluster never sees it.
++import { Cause, Effect, Fiber, Ref, Stream } from "effect";
++import { ClusterSchema, Entity, Sharding } from "effect/cluster";
++import { scripted } from "../provider.ts";
++import { Accept, Info, Read, Recover, Retry, Stop, type AcceptResult } from "./protocol.ts";
++import * as Store from "./store.ts";
++
++export const Turn = Entity.make("Turn", [
++  // The receipt must survive losing the runner between accept and processing.
++  // Redelivery is at-least-once, so the handler stays idempotent in SQL.
++  Accept.annotate(ClusterSchema.Persisted, true),
++  Read,
++  // Stop is persisted for the same reason and is idempotent by status.
++  Stop.annotate(ClusterSchema.Persisted, true),
++  // Retry stays volatile: redelivering it would open a second attempt.
++  Retry,
++  Recover,
++  Info,
++]);
++
++export interface TurnConfig {
++  readonly runner: string;
++  readonly processId: string;
++  readonly eventsPath: string;
++  readonly mode: Store.FenceMode;
++}
++
++export const TurnLayer = (config: TurnConfig) =>
++  Turn.toLayer(
++    Effect.gen(function* () {
++      const running = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
++
++      const runAttempt = (input: {
++        readonly turnId: string;
++        readonly attemptId: string;
++        readonly attemptNumber: number;
++        readonly delayMs: number;
++        readonly startSeq: number;
++      }) =>
++        Effect.gen(function* () {
++          yield* scripted({
++            processId: config.processId,
++            eventsPath: config.eventsPath,
++            turnId: input.turnId,
++            attemptId: input.attemptId,
++            attemptNumber: input.attemptNumber,
++            delayMs: input.delayMs,
++            startSeq: input.startSeq,
++          }).pipe(
++            Stream.runForEach(({ seq, text }) =>
++              Effect.gen(function* () {
++                const outcome = yield* Store.appendChunk({
++                  turnId: input.turnId,
++                  attemptId: input.attemptId,
++                  seq,
++                  text,
++                  mode: config.mode,
++                }).pipe(Effect.orDie);
++                if (outcome === "committed" || outcome === "duplicate") return;
++                return yield* Effect.fail(new Error(`append rejected: ${outcome}`));
++              }),
++            ),
++          );
++          yield* Store.finishAttempt({
++            turnId: input.turnId,
++            attemptId: input.attemptId,
++            status: "completed",
++            mode: config.mode,
++          }).pipe(Effect.orDie);
++        }).pipe(
++          Effect.catchCause((cause) =>
++            Effect.gen(function* () {
++              if (Cause.hasInterruptsOnly(cause)) return;
++              yield* Store.finishAttempt({
++                turnId: input.turnId,
++                attemptId: input.attemptId,
++                status: "failed",
++                mode: config.mode,
++              }).pipe(Effect.orDie, Effect.ignore);
++            }),
++          ),
++        );
++
++      const launch = (input: {
++        readonly turnId: string;
++        readonly attemptId: string;
++        readonly attemptNumber: number;
++        readonly delayMs: number;
++        readonly startSeq: number;
++      }) =>
++        Effect.gen(function* () {
++          // The handler's `Scope` ends with the request, and the entity
++          // activation scope is internal (`effect/cluster/internal/*` is not
++          // exported). Generation therefore runs detached, owned by the Ref
++          // below: Stop interrupts it, but a shard handoff cannot. That gap is
++          // exactly what the application fence covers.
++          const fiber = yield* Effect.forkDetach(runAttempt(input));
++          yield* Ref.set(running, fiber);
++        });
++
++      const address = () => Entity.CurrentAddress.pipe(Effect.map((current) => current.entityId));
++
++      return Turn.of({
++        Accept: ({ payload }) =>
++          Effect.gen(function* () {
++            const turnId = yield* address();
++            const result = yield* Store.acceptMessage({
++              message: {
++                messageId: payload.messageId,
++                conversationId: payload.conversationId,
++                text: payload.text,
++                chunkDelayMs: payload.chunkDelayMs,
++              },
++              turnId,
++              owner: config.runner,
++              processId: config.processId,
++            }).pipe(Effect.orDie);
++            if (result.kind === "accepted") {
++              yield* launch({
++                turnId,
++                attemptId: result.attemptId,
++                attemptNumber: 1,
++                delayMs: payload.chunkDelayMs,
++                startSeq: 0,
++              });
++            }
++            return result satisfies AcceptResult;
++          }),
++
++        Read: () =>
++          Effect.gen(function* () {
++            const turnId = yield* address();
++            const turn = yield* Store.readTurn(turnId).pipe(Effect.orDie);
++            if (!turn) return yield* Effect.die(`turn ${turnId} is missing`);
++            return turn;
++          }),
++
++        Stop: () =>
++          Effect.gen(function* () {
++            const turnId = yield* address();
++            const result = yield* Store.stopTurn({
++              turnId,
++              owner: config.runner,
++              mode: config.mode,
++            }).pipe(Effect.orDie);
++            if (result.kind === "stopped") {
++              const fiber = yield* Ref.get(running);
++              if (fiber) yield* Fiber.interrupt(fiber);
++            }
++            return result;
++          }),
++
++        Retry: () =>
++          Effect.gen(function* () {
++            const turnId = yield* address();
++            const result = yield* Store.startAttempt({
++              turnId,
++              owner: config.runner,
++              processId: config.processId,
++              mode: config.mode,
++            }).pipe(Effect.orDie);
++            if (result.kind === "started") {
++              const turn = yield* Store.readTurn(turnId).pipe(Effect.orDie);
++              const startSeq = turn?.chunks.at(-1)?.seq ?? 0;
++              yield* launch({
++                turnId,
++                attemptId: result.attemptId!,
++                attemptNumber: result.attemptNumber!,
++                delayMs: result.chunkDelayMs,
++                startSeq,
++              });
++            }
++            return result;
++          }),
++
++        Recover: () =>
++          Effect.gen(function* () {
++            const turnId = yield* address();
++            return yield* Store.recoverTurn({
++              turnId,
++              owner: config.runner,
++              mode: config.mode,
++            }).pipe(Effect.orDie);
++          }),
++
++        Info: () =>
++          Effect.gen(function* () {
++            const turnId = yield* address();
++            const sharding = yield* Sharding.Sharding;
++            const shard = Turn.getShardId(turnId).pipe(
++              Effect.provideService(Sharding.Sharding, sharding),
++            );
++            return {
++              runner: config.runner,
++              processId: config.processId,
++              mode: config.mode,
++              turnId,
++              ownsShard: sharding.hasShardId(yield* shard),
++            };
++          }),
++      });
++    }),
++  );
+diff --git a/spikes/12-turn-ownership/cluster/live.ts b/spikes/12-turn-ownership/cluster/live.ts
+new file mode 100644
+index 0000000..2f82011
+--- /dev/null
++++ b/spikes/12-turn-ownership/cluster/live.ts
+@@ -0,0 +1,89 @@
++// One cluster runner's live layer. The application's `Turn` entity is merged in
++// by node.ts. Storage is the installed SQL cluster storage, so shard locks and
++// the mailbox are shared through the same disposable PostgreSQL database as the
++// application tables. Transport is the local HTTP bridge in transport.ts.
++import {
++  HttpRunner,
++  RunnerAddress,
++  RunnerHealth,
++  Runners,
++  Sharding,
++  ShardingConfig,
++  SqlMessageStorage,
++  SqlRunnerStorage,
++} from "effect/cluster";
++import { Digest } from "effect/crypto";
++import { Duration, Effect, Layer, Option } from "effect";
++import { FetchHttpClient } from "effect/http";
++import { RpcSerialization } from "effect/rpc";
++import { database } from "../../../packages/database/src/index.ts";
++
++export interface RunnerOptions {
++  readonly dbPort: number;
++  readonly runnerPort: number;
++  readonly leaseTtlMs: number;
++}
++
++export const shardingConfig = (
++  options: RunnerOptions,
++): Partial<ShardingConfig.ShardingConfig["Service"]> => ({
++  runnerAddress: Option.some(RunnerAddress.make("127.0.0.1", options.runnerPort)),
++  shardsPerGroup: 2,
++  // The baseline lease TTL and this expiration measure the same thing: how long
++  // a frozen owner keeps its claim. The cluster refreshes at expiration / 3.
++  shardLockExpiration: Duration.millis(options.leaseTtlMs),
++  shardLockRefreshInterval: Duration.millis(Math.max(100, Math.floor(options.leaseTtlMs / 3))),
++  refreshAssignmentsInterval: Duration.millis(200),
++  runnerHealthCheckInterval: Duration.millis(300),
++  runnerJoinDebounce: Duration.zero,
++  entityMessagePollInterval: Duration.millis(200),
++  entityReplyPollInterval: Duration.millis(100),
++  sendRetryInterval: Duration.millis(100),
++  entityMaxIdleTime: Duration.minutes(5),
++  entityTerminationTimeout: Duration.seconds(2),
++  simulateRemoteSerialization: true,
++});
++
++// Stock `RunnerHealth.layerPing` allows 10s per ping and retries 5 times, so a
++// frozen peer can look healthy for about a minute. This fixture keeps the same
++// shape (ping through Runners) with a 300 ms budget so the shard-lock takeover,
++// not the health timeout, is what the experiment measures.
++const FastRunnerHealth = Layer.effect(
++  RunnerHealth.RunnerHealth,
++  Effect.gen(function* () {
++    const runners = yield* Runners.Runners;
++    return RunnerHealth.RunnerHealth.of({
++      isAlive: (address) =>
++        runners.ping(address).pipe(Effect.timeout("300 millis"), Effect.isSuccess),
++    });
++  }),
++);
++
++export const clusterLive = (options: RunnerOptions) => {
++  const config = Layer.succeed(ShardingConfig.ShardingConfig)({
++    ...ShardingConfig.defaults,
++    ...shardingConfig(options),
++  });
++  const db = database(options.dbPort);
++
++  const storage = Layer.mergeAll(SqlMessageStorage.layer, Layer.orDie(SqlRunnerStorage.layer)).pipe(
++    Layer.provide(config),
++    Layer.provide(Digest.layerWebCrypto),
++    Layer.provide(db),
++  );
++
++  const runners = Runners.layerRpc.pipe(
++    Layer.provide(HttpRunner.layerClientProtocolHttpDefault),
++    Layer.provide(FetchHttpClient.layer),
++    Layer.provide(storage),
++  );
++
++  return Sharding.layer
++    .pipe(
++      Layer.provide(FastRunnerHealth.pipe(Layer.provide(runners))),
++      Layer.provideMerge(storage),
++      Layer.provideMerge(runners),
++      Layer.provideMerge(config),
++    )
++    .pipe(Layer.provideMerge(RpcSerialization.layerNdjson), Layer.provideMerge(db));
++};
+diff --git a/spikes/12-turn-ownership/cluster/node.ts b/spikes/12-turn-ownership/cluster/node.ts
+new file mode 100644
+index 0000000..1e78519
+--- /dev/null
++++ b/spikes/12-turn-ownership/cluster/node.ts
+@@ -0,0 +1,240 @@
++// One cluster node: a runner (HTTP transport + SQL shard locks + SQL mailbox),
++// the `Turn` entity, and the application's small JSON API. Entity calls go
++// through the cluster client, so the node that receives a request is not
++// necessarily the node that runs it. The debug writes are deliberately local:
++// they are the old owner's late writes after another node took the shard.
++import { Cause, Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
++import { EntityId, Sharding, ShardingConfig } from "effect/cluster";
++import { SqlClient } from "effect/sql";
++import { database } from "../../../packages/database/src/index.ts";
++import { Turn, TurnLayer } from "./entity.ts";
++import { clusterLive } from "./live.ts";
++import { turnIdFor, type ReadResult } from "./protocol.ts";
++import * as Store from "./store.ts";
++import { json, listen, serveRunner } from "./transport.ts";
++
++const arg = (name: string, fallback?: string): string => {
++  const index = process.argv.indexOf(`--${name}`);
++  const value = index >= 0 ? process.argv[index + 1] : undefined;
++  if (value !== undefined) return value;
++  if (fallback === undefined) throw new Error(`Missing --${name}`);
++  return fallback;
++};
++
++const dbPort = Number(arg("db-port"));
++const eventsPath = arg("events");
++const leaseTtlMs = Number(arg("lease-ttl", "2000"));
++const mode = arg("mode", "application") as Store.FenceMode;
++const runner = arg("runner", `runner-${crypto.randomUUID().slice(0, 8)}`);
++const processId = `${runner}/pid-${process.pid}`;
++
++const setup = ManagedRuntime.make(database(dbPort));
++await setup.runPromise(Store.migrate);
++await setup.dispose();
++
++const bound = await listen(async () => json(404, { error: "runner_only" }));
++const cluster = clusterLive({ dbPort, runnerPort: bound.port, leaseTtlMs });
++const layer = Layer.orDie(
++  TurnLayer({ runner, processId, eventsPath, mode }).pipe(Layer.provideMerge(cluster)),
++) as Layer.Layer<Layer.Success<ReturnType<typeof clusterLive>>, never, never>;
++const runtime = ManagedRuntime.make(layer);
++const scope = await runtime.runPromise(Scope.make());
++await serveRunner(runtime, scope, bound.server);
++
++const api = await listen(async (request) => {
++  const url = new URL(request.url);
++  const parts = url.pathname.split("/").filter(Boolean);
++  const body = async () =>
++    (request.method === "POST" ? await request.json() : {}) as Record<string, unknown>;
++
++  const entity = <A, E>(effect: Effect.Effect<A, E, Sharding.Sharding>) =>
++    runtime.runPromise(Effect.exit(effect));
++
++  const result = <A, E>(exit: Exit.Exit<A, E>) =>
++    Exit.isSuccess(exit) ? json(200, exit.value) : json(500, { error: Cause.pretty(exit.cause) });
++
++  if (url.pathname === "/api/health") {
++    const info = await runtime.runPromise(
++      Effect.gen(function* () {
++        const sharding = yield* Sharding.Sharding;
++        const config = yield* ShardingConfig.ShardingConfig;
++        const turnId = url.searchParams.get("turn");
++        return {
++          runner,
++          processId,
++          pid: process.pid,
++          mode,
++          runnerAddress: config.runnerAddress,
++          activeEntities: yield* sharding.activeEntityCount,
++          ownsTurnShard: turnId
++            ? sharding.hasShardId(yield* Turn.getShardId(turnId as EntityId.EntityId))
++            : null,
++        };
++      }),
++    );
++    return json(200, info);
++  }
++
++  if (request.method === "POST" && url.pathname === "/api/messages") {
++    const input = (await body()) as {
++      messageId: string;
++      conversationId: string;
++      text: string;
++      chunkDelayMs: number;
++    };
++    const turnId = turnIdFor(input.messageId);
++    const started = Date.now();
++    const exit = await entity(
++      Effect.gen(function* () {
++        const clientFor = yield* Turn.client;
++        return yield* clientFor(turnId).Accept(input);
++      }),
++    );
++    if (Exit.isSuccess(exit)) return json(200, { ...exit.value, ms: Date.now() - started });
++    return json(500, { error: Cause.pretty(exit.cause), turnId, ms: Date.now() - started });
++  }
++
++  if (parts[0] === "api" && parts[1] === "turns" && parts[2]) {
++    const turnId = parts[2];
++    if (request.method === "GET" && parts[3] === undefined) {
++      const exit = await entity(
++        Effect.gen(function* () {
++          const clientFor = yield* Turn.client;
++          return yield* clientFor(turnId).Read();
++        }),
++      );
++      return result(exit);
++    }
++    if (request.method === "POST" && parts[3]) {
++      const operation = parts[3];
++      const exit = await entity(
++        Effect.gen(function* () {
++          const clientFor = yield* Turn.client;
++          const client = clientFor(turnId);
++          if (operation === "stop") return yield* client.Stop();
++          if (operation === "retry") return yield* client.Retry();
++          if (operation === "recover") return yield* client.Recover();
++          return yield* Effect.die(`unknown operation ${operation}`);
++        }),
++      );
++      return result(exit);
++    }
++  }
++
++  // Authoritative read straight from PostgreSQL, so any node can report state
++  // even when the shard owner is frozen or gone.
++  if (request.method === "GET" && parts[0] === "api" && parts[1] === "state" && parts[2]) {
++    const turn = await runtime.runPromise(Store.readTurn(parts[2]).pipe(Effect.orDie));
++    if (!turn) return json(404, { error: "not_found" });
++    return json(200, turn satisfies ReadResult);
++  }
++
++  // A direct SQL acceptance with no cluster routing or mailbox, used only to
++  // measure what the cluster adds to the same write.
++  if (request.method === "POST" && url.pathname === "/api/debug/accept") {
++    const input = (await body()) as {
++      messageId: string;
++      conversationId: string;
++      text: string;
++      chunkDelayMs: number;
++    };
++    const turnId = turnIdFor(input.messageId);
++    const started = Date.now();
++    const result = await runtime.runPromise(
++      Store.acceptMessage({
++        message: input,
++        turnId,
++        owner: runner,
++        processId,
++      }).pipe(Effect.orDie),
++    );
++    return json(200, { ...result, ms: Date.now() - started });
++  }
++
++  if (request.method === "POST" && url.pathname === "/api/debug/append") {
++    const input = (await body()) as { turnId: string; seq: number; text: string };
++    const outcome = await runtime.runPromise(
++      Effect.gen(function* () {
++        const turn = yield* Store.readTurn(input.turnId);
++        const attempt = turn?.attempts.at(-1);
++        if (!attempt) return "attempt_not_started";
++        return yield* Store.appendChunk({
++          turnId: input.turnId,
++          attemptId: attempt.attemptId,
++          seq: input.seq,
++          text: input.text,
++          mode,
++        });
++      }).pipe(Effect.orDie),
++    );
++    return json(200, { outcome, runner });
++  }
++
++  if (request.method === "POST" && url.pathname === "/api/debug/finish") {
++    const input = (await body()) as {
++      turnId: string;
++      status: "completed" | "failed" | "interrupted" | "stopped";
++    };
++    const closed = await runtime.runPromise(
++      Effect.gen(function* () {
++        const turn = yield* Store.readTurn(input.turnId);
++        const attempt = turn?.attempts.at(-1);
++        if (!attempt) return false;
++        return yield* Store.finishAttempt({
++          turnId: input.turnId,
++          attemptId: attempt.attemptId,
++          status: input.status,
++          mode,
++        });
++      }).pipe(Effect.orDie),
++    );
++    return json(200, { closed, runner });
++  }
++
++  if (url.pathname === "/api/stats") {
++    const turnId = url.searchParams.get("turn");
++    const stats = await runtime.runPromise(
++      Effect.gen(function* () {
++        const sql = yield* SqlClient.SqlClient;
++        const count = (query: "messages" | "turns" | "attempts" | "chunks" | "cluster") =>
++          sql<{ n: number }>`
++            SELECT count(*)::int AS n FROM ${sql(query === "cluster" ? "cluster_messages" : `app_${query}`)}
++          `.pipe(Effect.map((rows) => rows[0]?.n ?? 0));
++        return {
++          messages: yield* count("messages"),
++          turns: yield* count("turns"),
++          attempts: yield* count("attempts"),
++          chunks: yield* count("chunks"),
++          clusterMessages: yield* count("cluster"),
++          guards: turnId ? yield* Store.guardCounts(turnId) : {},
++        };
++      }).pipe(Effect.orDie),
++    );
++    return json(200, stats);
++  }
++
++  return json(404, { error: "not_found" });
++});
++
++console.log(
++  `READY ${JSON.stringify({
++    runner,
++    processId,
++    pid: process.pid,
++    mode,
++    runnerPort: bound.port,
++    apiPort: api.port,
++  })}`,
++);
++
++let closing = false;
++const shutdown = async () => {
++  if (closing) return;
++  closing = true;
++  await api.close();
++  await bound.close();
++  await runtime.dispose();
++  process.exit(0);
++};
++process.on("SIGTERM", () => void shutdown());
++process.on("SIGINT", () => void shutdown());
+diff --git a/spikes/12-turn-ownership/cluster/postgres.ts b/spikes/12-turn-ownership/cluster/postgres.ts
+new file mode 100644
+index 0000000..e3157b4
+--- /dev/null
++++ b/spikes/12-turn-ownership/cluster/postgres.ts
+@@ -0,0 +1,54 @@
++// Disposable PostgreSQL for the cluster fixtures. Each run gets its own compose
++// project, so cluster tables, application tables and provider logs never touch
++// the shared `just dev` database.
++import { execFileSync } from "node:child_process";
++import { mkdirSync } from "node:fs";
++import { resolve } from "node:path";
++
++export interface Postgres {
++  readonly project: string;
++  readonly port: number;
++  readonly runDir: string;
++  readonly query: (sql: string) => string;
++  readonly count: (sql: string) => number;
++  readonly down: () => void;
++}
++
++export const startPostgres = (root: string, label: string): Postgres => {
++  const project = `smartex-spike12-${label}-${crypto.randomUUID()}`;
++  const runDir = resolve(root, ".test-results", project);
++  mkdirSync(runDir, { recursive: true });
++  const compose = (...args: string[]) => execFileSyncCompose(root, project, args);
++  compose("up", "-d", "--wait", "--wait-timeout", "60");
++  const port = Number(compose("port", "db", "5432").split(":").at(-1));
++  const query = (sql: string) =>
++    compose("exec", "-T", "db", "psql", "-U", "smartex", "-d", "smartex", "-tAc", sql).trim();
++  return {
++    project,
++    port,
++    runDir,
++    query,
++    count: (sql: string) => Number(query(sql)),
++    down: () => {
++      compose("down", "-v");
++    },
++  };
++};
++
++const execFileSyncCompose = (root: string, project: string, args: string[]) =>
++  execFileSync(
++    "docker",
++    [
++      "compose",
++      "--progress",
++      "quiet",
++      "--env-file",
++      "/dev/null",
++      "-p",
++      project,
++      "-f",
++      "infra/compose.yaml",
++      ...args,
++    ],
++    { cwd: root, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
++  ).trim();
+diff --git a/spikes/12-turn-ownership/cluster/probe-driver.ts b/spikes/12-turn-ownership/cluster/probe-driver.ts
+new file mode 100644
+index 0000000..e3c0830
+--- /dev/null
++++ b/spikes/12-turn-ownership/cluster/probe-driver.ts
+@@ -0,0 +1,128 @@
++// Probe driver: two cluster runners, one disposable database. It checks that a
++// request routed by sharding reaches the right process, then freezes the shard
++// owner and measures how long the peer needs to own the shard.
++import { spawn, type ChildProcess } from "node:child_process";
++import { createWriteStream, readFileSync } from "node:fs";
++import { once } from "node:events";
++import { resolve } from "node:path";
++import { startPostgres } from "./postgres.ts";
++
++const here = import.meta.dirname;
++const root = resolve(here, "../../..");
++const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
++
++interface Node {
++  readonly name: string;
++  readonly child: ChildProcess;
++  readonly runnerPort: number;
++  readonly apiPort: number;
++  readonly pid: number;
++  readonly log: string;
++  dead: boolean;
++}
++
++const startNode = (name: string, dbPort: number): Promise<Node> => {
++  const log = resolve(runDir, `${name}.log`);
++  const child = spawn(
++    process.execPath,
++    [resolve(here, "probe.ts"), "--db-port", String(dbPort), "--lease-ttl", "2000"],
++    { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
++  );
++  const out = createWriteStream(log);
++  child.stdout?.pipe(out);
++  child.stderr?.pipe(out);
++  return new Promise((resolveNode, reject) => {
++    let buffer = "";
++    const timer = setTimeout(
++      () => reject(new Error(`probe ${name} not ready\n${readFileSync(log, "utf8")}`)),
++      20_000,
++    );
++    child.stdout?.setEncoding("utf8");
++    child.stdout?.on("data", (chunk: string) => {
++      buffer += chunk;
++      const index = buffer.indexOf("\n");
++      if (index < 0) return;
++      const line = buffer.slice(0, index);
++      if (!line.startsWith("READY ")) return;
++      clearTimeout(timer);
++      const info = JSON.parse(line.slice(6)) as {
++        runnerPort: number;
++        apiPort: number;
++        pid: number;
++      };
++      resolveNode({ name, child, log, dead: false, ...info });
++    });
++    child.once("exit", (code) => {
++      clearTimeout(timer);
++      reject(new Error(`probe ${name} exited ${code}\n${readFileSync(log, "utf8")}`));
++    });
++  });
++};
++
++const get = async <T>(node: Node, path: string): Promise<T> =>
++  (await (await fetch(`http://127.0.0.1:${node.apiPort}${path}`)).json()) as T;
++
++interface Health {
++  runner: { host: string; port: number } | null;
++  ownsProbeShard: boolean;
++  shard: string;
++  entities: number;
++}
++
++let runDir = "";
++const postgres = startPostgres(root, "probe");
++runDir = postgres.runDir;
++const nodes: Array<Node> = [];
++try {
++  console.log(`Diagnostics: ${runDir}`);
++  const a = await startNode("a", postgres.port);
++  nodes.push(a);
++  const first = await get<Health>(a, "/health");
++  console.log(`a owns ${first.shard}: ${first.ownsProbeShard}`);
++  const echoA = await get<{ reply: string; ms: number }>(a, "/echo?id=probe-1&text=one");
++  console.log(`a echo: ${echoA.reply} in ${echoA.ms}ms`);
++
++  const b = await startNode("b", postgres.port);
++  nodes.push(b);
++  const echoB = await get<{ reply: string; ms: number }>(b, "/echo?id=probe-1&text=two");
++  console.log(`b echo: ${echoB.reply} in ${echoB.ms}ms`);
++  await sleep(1500);
++  console.log(`a owns: ${(await get<Health>(a, "/health")).ownsProbeShard}`);
++  console.log(`b owns: ${(await get<Health>(b, "/health")).ownsProbeShard}`);
++
++  // Freeze whichever node currently owns the probe shard.
++  const healthA = await get<Health>(a, "/health");
++  const owner = healthA.ownsProbeShard ? a : b;
++  const peer = owner === a ? b : a;
++  owner.child.kill("SIGSTOP");
++  const frozenAt = Date.now();
++  console.log(`froze ${owner.name} (${owner.pid})`);
++  let takeoverMs: number | null = null;
++  while (Date.now() - frozenAt < 20_000) {
++    const health = await get<Health>(peer, "/health").catch(() => undefined);
++    if (health?.ownsProbeShard) {
++      takeoverMs = Date.now() - frozenAt;
++      break;
++    }
++    await sleep(50);
++  }
++  console.log(`peer owns shard after ${takeoverMs}ms`);
++  const after = await get<{ reply: string; ms: number }>(peer, "/echo?id=probe-1&text=three").catch(
++    (error) => ({ reply: String(error), ms: -1 }),
++  );
++  console.log(`peer echo: ${after.reply} in ${after.ms}ms`);
++  owner.child.kill("SIGCONT");
++} catch (error) {
++  console.error(error);
++  process.exitCode = 1;
++} finally {
++  for (const node of nodes) {
++    if (node.dead) continue;
++    node.dead = true;
++    if (node.child.exitCode === null) node.child.kill("SIGCONT");
++    node.child.kill("SIGTERM");
++    await Promise.race([once(node.child, "exit"), sleep(2000)]);
++    if (node.child.exitCode === null) node.child.kill("SIGKILL");
++  }
++  postgres.down();
++}
+diff --git a/spikes/12-turn-ownership/cluster/probe.ts b/spikes/12-turn-ownership/cluster/probe.ts
+new file mode 100644
+index 0000000..302241e
+--- /dev/null
++++ b/spikes/12-turn-ownership/cluster/probe.ts
+@@ -0,0 +1,87 @@
++// Transport probe: one cluster runner with a trivial entity. Two of these prove
++// that the local HTTP bridge carries runner RPCs and that shard ownership and
++// takeover come from the installed cluster storage.
++import { Effect, Layer, ManagedRuntime, Scope, Schema } from "effect";
++import { Entity, EntityId, Sharding, ShardingConfig } from "effect/cluster";
++import { Rpc } from "effect/rpc";
++import { clusterLive } from "./live.ts";
++import { json, listen, serveRunner } from "./transport.ts";
++
++const arg = (name: string, fallback?: string): string => {
++  const index = process.argv.indexOf(`--${name}`);
++  const value = index >= 0 ? process.argv[index + 1] : undefined;
++  if (value !== undefined) return value;
++  if (fallback !== undefined) return fallback;
++  throw new Error(`Missing --${name}`);
++};
++
++const Echo = Rpc.make("Echo", {
++  payload: { text: Schema.String },
++  success: Schema.String,
++});
++
++const Probe = Entity.make("Probe", [Echo]);
++
++const ProbeLayer = Probe.toLayer({
++  Echo: ({ payload }) => Effect.succeed(`echo:${payload.text}`),
++});
++
++const dbPort = Number(arg("db-port"));
++const leaseTtlMs = Number(arg("lease-ttl", "2000"));
++
++const bound = await listen(async () => json(404, { error: "runner_only" }));
++const options = { dbPort, runnerPort: bound.port, leaseTtlMs };
++const layer = Layer.orDie(ProbeLayer.pipe(Layer.provideMerge(clusterLive(options))));
++const runtime = ManagedRuntime.make(layer);
++const scope = await runtime.runPromise(Scope.make());
++await serveRunner(runtime, scope, bound.server);
++
++const api = await listen(async (request) => {
++  const url = new URL(request.url);
++  if (url.pathname === "/health") {
++    const info = await runtime.runPromise(
++      Effect.gen(function* () {
++        const sharding = yield* Sharding.Sharding;
++        const config = yield* ShardingConfig.ShardingConfig;
++        const shard = sharding.getShardId("probe-1" as EntityId.EntityId, "default");
++        return {
++          runner: config.runnerAddress,
++          ownsProbeShard: sharding.hasShardId(shard),
++          shard: shard.toString(),
++          entities: yield* sharding.activeEntityCount,
++        };
++      }),
++    );
++    return json(200, info);
++  }
++  if (url.pathname === "/echo") {
++    const entityId = url.searchParams.get("id") ?? "probe-1";
++    const text = url.searchParams.get("text") ?? "hello";
++    const started = Date.now();
++    const reply = await runtime.runPromise(
++      Effect.gen(function* () {
++        const clientFor = yield* Probe.client;
++        return yield* clientFor(entityId).Echo({ text });
++      }),
++    );
++    return json(200, { reply, ms: Date.now() - started });
++  }
++  return json(404, { error: "not_found" });
++});
++
++console.log(
++  `READY ${JSON.stringify({
++    runnerPort: bound.port,
++    apiPort: api.port,
++    pid: process.pid,
++  })}`,
++);
++
++const shutdown = async () => {
++  await api.close();
++  await bound.close();
++  await runtime.dispose();
++  process.exit(0);
++};
++process.on("SIGTERM", () => void shutdown());
++process.on("SIGINT", () => void shutdown());
+diff --git a/spikes/12-turn-ownership/cluster/protocol.ts b/spikes/12-turn-ownership/cluster/protocol.ts
+new file mode 100644
+index 0000000..a471e93
+--- /dev/null
++++ b/spikes/12-turn-ownership/cluster/protocol.ts
+@@ -0,0 +1,101 @@
++// The entity protocol. The turn id is derived from the client submission key so
++// the same message always addresses the same entity, which is what lets the
++// cluster serialize duplicate receipts.
++import { createHash } from "node:crypto";
++import { Schema } from "effect";
++import { Rpc } from "effect/rpc";
++
++export const turnIdFor = (messageId: string) =>
++  `turn-${createHash("sha256").update(messageId).digest("hex").slice(0, 24)}`;
++
++const status = Schema.Literals(["running", "completed", "stopped", "failed", "interrupted"]);
++const attemptStatus = Schema.Literals(["started", "completed", "stopped", "failed", "interrupted"]);
++
++export const AcceptResultSchema = Schema.Struct({
++  kind: Schema.Literals(["accepted", "existing"]),
++  turnId: Schema.String,
++  attemptId: Schema.String,
++  status,
++  epoch: Schema.Int,
++});
++export type AcceptResult = Schema.Schema.Type<typeof AcceptResultSchema>;
++
++export const ReadResultSchema = Schema.Struct({
++  turnId: Schema.String,
++  messageId: Schema.String,
++  status,
++  owner: Schema.String,
++  epoch: Schema.Int,
++  text: Schema.String,
++  attempts: Schema.Array(
++    Schema.Struct({
++      attemptId: Schema.String,
++      status: attemptStatus,
++      runner: Schema.String,
++      processId: Schema.String,
++      epoch: Schema.Int,
++      startedAt: Schema.String,
++      endedAt: Schema.NullOr(Schema.String),
++    }),
++  ),
++  chunks: Schema.Array(
++    Schema.Struct({
++      seq: Schema.Int,
++      attempt_id: Schema.String,
++      text: Schema.String,
++      committed_at: Schema.String,
++    }),
++  ),
++});
++export type ReadResult = Schema.Schema.Type<typeof ReadResultSchema>;
++
++export const StopResultSchema = Schema.Struct({
++  kind: Schema.Literals(["stopped", "unchanged", "not_found", "not_owner"]),
++  status: Schema.optional(status),
++});
++export type StopResult = Schema.Schema.Type<typeof StopResultSchema>;
++
++export const StartResultSchema = Schema.Struct({
++  kind: Schema.Literals(["started", "invalid", "not_found"]),
++  status: Schema.optional(status),
++  attemptId: Schema.optional(Schema.String),
++  attemptNumber: Schema.optional(Schema.Int),
++  epoch: Schema.optional(Schema.Int),
++});
++export type StartResult = Schema.Schema.Type<typeof StartResultSchema>;
++
++export const RecoverResultSchema = Schema.Struct({
++  kind: Schema.Literals(["recovered", "unchanged", "not_found"]),
++  status: Schema.optional(status),
++  epoch: Schema.optional(Schema.Int),
++});
++export type RecoverResult = Schema.Schema.Type<typeof RecoverResultSchema>;
++
++export const InfoResultSchema = Schema.Struct({
++  runner: Schema.String,
++  processId: Schema.String,
++  mode: Schema.Literals(["application", "none"]),
++  turnId: Schema.String,
++  ownsShard: Schema.Boolean,
++});
++export type InfoResult = Schema.Schema.Type<typeof InfoResultSchema>;
++
++export const Accept = Rpc.make("Accept", {
++  payload: {
++    messageId: Schema.String,
++    conversationId: Schema.String,
++    text: Schema.String,
++    chunkDelayMs: Schema.Int,
++  },
++  success: AcceptResultSchema,
++});
++
++export const Read = Rpc.make("Read", { success: ReadResultSchema });
++
++export const Stop = Rpc.make("Stop", { success: StopResultSchema });
++
++export const Retry = Rpc.make("Retry", { success: StartResultSchema });
++
++export const Recover = Rpc.make("Recover", { success: RecoverResultSchema });
++
++export const Info = Rpc.make("Info", { success: InfoResultSchema });
+diff --git a/spikes/12-turn-ownership/cluster/scenario.ts b/spikes/12-turn-ownership/cluster/scenario.ts
+new file mode 100644
+index 0000000..181689e
+--- /dev/null
++++ b/spikes/12-turn-ownership/cluster/scenario.ts
+@@ -0,0 +1,709 @@
++// Cluster comparison for the ownership contract. Two real cluster runners share
++// one disposable PostgreSQL database. The same turn is accepted, frozen past
++// shard-lock expiry, recovered by the peer, then resumed: the resumed owner
++// forces a late append and a late terminal write. `--mode application` runs the
++// full contract with the store's fencing epoch; `--mode none` is the control
++// that trusts cluster routing alone.
++import assert from "node:assert/strict";
++import { spawn, type ChildProcess } from "node:child_process";
++import { once } from "node:events";
++import { createWriteStream, readFileSync, writeFileSync } from "node:fs";
++import { resolve } from "node:path";
++import type { FenceMode } from "./store.ts";
++import { startPostgres } from "./postgres.ts";
++
++const here = import.meta.dirname;
++const root = resolve(here, "../../..");
++const mode = (process.argv[process.argv.indexOf("--mode") + 1] ?? "application") as FenceMode;
++const leaseTtlMs = 2000;
++const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
++
++const postgres = startPostgres(root, `cluster-${mode}`);
++const runDir = postgres.runDir;
++const nodes: Array<NodeHandle> = [];
++
++interface NodeHandle {
++  readonly name: string;
++  readonly child: ChildProcess;
++  readonly runner: string;
++  readonly apiPort: number;
++  readonly pid: number;
++  readonly events: string;
++  readonly log: string;
++  dead: boolean;
++  startedMs: number;
++}
++
++const startNode = (name: string): Promise<NodeHandle> => {
++  const events = resolve(runDir, `${name}.events.jsonl`);
++  const log = resolve(runDir, `${name}.log`);
++  const started = Date.now();
++  const child = spawn(
++    process.execPath,
++    [
++      resolve(here, "node.ts"),
++      "--db-port",
++      String(postgres.port),
++      "--events",
++      events,
++      "--lease-ttl",
++      String(leaseTtlMs),
++      "--mode",
++      mode,
++      "--runner",
++      name,
++    ],
++    { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
++  );
++  const out = createWriteStream(log);
++  child.stdout?.pipe(out);
++  child.stderr?.pipe(out);
++  return new Promise((resolveNode, reject) => {
++    let buffer = "";
++    let settled = false;
++    const timer = setTimeout(() => {
++      if (settled) return;
++      settled = true;
++      reject(new Error(`node ${name} did not start\n${readFileSync(log, "utf8")}`));
++    }, 30_000);
++    child.stdout?.setEncoding("utf8");
++    child.stdout?.on("data", (chunk: string) => {
++      buffer += chunk;
++      let index = buffer.indexOf("\n");
++      while (index >= 0) {
++        const line = buffer.slice(0, index);
++        buffer = buffer.slice(index + 1);
++        if (line.startsWith("READY ")) {
++          const info = JSON.parse(line.slice(6)) as {
++            runner: string;
++            pid: number;
++            apiPort: number;
++          };
++          if (!settled) {
++            settled = true;
++            clearTimeout(timer);
++            resolveNode({
++              name,
++              child,
++              events,
++              log,
++              dead: false,
++              startedMs: Date.now() - started,
++              ...info,
++            });
++          }
++        }
++        index = buffer.indexOf("\n");
++      }
++    });
++    child.once("exit", (code, signal) => {
++      if (settled) return;
++      settled = true;
++      clearTimeout(timer);
++      reject(new Error(`node ${name} exited ${code ?? signal}\n${readFileSync(log, "utf8")}`));
++    });
++  });
++};
++
++const stopNode = async (node: NodeHandle, signal: NodeJS.Signals = "SIGTERM") => {
++  if (node.dead) return;
++  node.dead = true;
++  if (node.child.exitCode !== null) return;
++  const exited = once(node.child, "exit");
++  node.child.kill("SIGCONT");
++  node.child.kill(signal);
++  await Promise.race([exited, sleep(3000)]);
++  if (node.child.exitCode === null && node.child.signalCode === null) node.child.kill("SIGKILL");
++};
++
++interface Reply<T> {
++  readonly status: number;
++  readonly body: T;
++}
++
++const call = async <T = Record<string, unknown>>(
++  node: NodeHandle,
++  method: string,
++  path: string,
++  body?: unknown,
++): Promise<Reply<T>> => {
++  const response = await fetch(`http://127.0.0.1:${node.apiPort}${path}`, {
++    method,
++    headers: body === undefined ? undefined : { "content-type": "application/json" },
++    body: body === undefined ? undefined : JSON.stringify(body),
++  });
++  const text = await response.text();
++  return { status: response.status, body: (text ? JSON.parse(text) : null) as T };
++};
++
++interface TurnState {
++  turnId: string;
++  messageId: string;
++  status: string;
++  owner: string;
++  epoch: number;
++  text: string;
++  attempts: Array<{
++    attemptId: string;
++    status: string;
++    runner: string;
++    processId: string;
++    epoch: number;
++    endedAt: string | null;
++  }>;
++  chunks: Array<{ seq: number; attempt_id: string; text: string; committed_at: string }>;
++}
++
++const state = async (node: NodeHandle, turnId: string) => {
++  const reply = await call<TurnState>(node, "GET", `/api/state/${turnId}`);
++  assert.equal(reply.status, 200, `state for ${turnId}`);
++  return reply.body;
++};
++
++const health = (node: NodeHandle, turnId: string) =>
++  call<{ ownsTurnShard: boolean | null; activeEntities: number }>(
++    node,
++    "GET",
++    `/api/health?turn=${turnId}`,
++  ).then((reply) => reply.body);
++
++async function until<T>(
++  label: string,
++  check: () => Promise<T | undefined | false>,
++  timeoutMs = 15_000,
++): Promise<T> {
++  const deadline = Date.now() + timeoutMs;
++  while (Date.now() < deadline) {
++    const value = await check().catch(() => undefined);
++    if (value) return value;
++    await sleep(50);
++  }
++  throw new Error(`Timed out waiting for ${label}`);
++}
++
++const chunk = (attempt: number, index: 1 | 2 | 3) =>
++  `attempt ${attempt} chunk ${index}.${index < 3 ? " " : ""}`;
++const full = (attempt: number) =>
++  [1, 2, 3].map((index) => chunk(attempt, index as 1 | 2 | 3)).join("");
++
++const eventsFor = (path: string, turnId: string, kind: string) => {
++  try {
++    return readFileSync(path, "utf8")
++      .split("\n")
++      .filter(Boolean)
++      .map(
++        (line) => JSON.parse(line) as { kind: string; turnId: string; at?: string; seq?: number },
++      )
++      .filter((event) => event.kind === kind && event.turnId === turnId);
++  } catch {
++    return [];
++  }
++};
++
++const startsFor = (turnId: string) =>
++  nodes.reduce((total, node) => total + eventsFor(node.events, turnId, "start").length, 0);
++
++const checks: Array<{ name: string; detail: string }> = [];
++const observed: Record<string, unknown> = {};
++const ok = (name: string, detail: string) => {
++  checks.push({ name, detail });
++  console.log(`ok - ${name}: ${detail}`);
++};
++const noted = (name: string, detail: string) => {
++  checks.push({ name, detail });
++  console.log(`observed - ${name}: ${detail}`);
++};
++
++const accept = (
++  node: NodeHandle,
++  input: {
++    messageId: string;
++    conversationId: string;
++    text: string;
++    chunkDelayMs: number;
++  },
++) =>
++  call<{ turnId: string; attemptId: string; kind: string; status: string; ms: number }>(
++    node,
++    "POST",
++    "/api/messages",
++    input,
++  );
++
++const p50 = (values: number[]) => {
++  const sorted = [...values].sort((a, b) => a - b);
++  return sorted[Math.floor(sorted.length / 2)] ?? 0;
++};
++
++const ownerOf = async (turnId: string) => {
++  for (const node of nodes) {
++    if (node.dead) continue;
++    if ((await health(node, turnId)).ownsTurnShard) return node;
++  }
++  return undefined;
++};
++
++const peerOf = (node: NodeHandle) =>
++  nodes.find((candidate) => candidate !== node && !candidate.dead)!;
++
++const recover = async (node: NodeHandle, turnId: string) => {
++  const deadline = Date.now() + 10_000;
++  while (Date.now() < deadline) {
++    const reply = await call<{ kind: string; status?: string; epoch?: number }>(
++      node,
++      "POST",
++      `/api/turns/${turnId}/recover`,
++    );
++    if (reply.status === 200) return reply.body;
++    await sleep(100);
++  }
++  throw new Error(`recover via ${node.name} failed`);
++};
++
++try {
++  console.log(`Diagnostics: ${runDir}`);
++  console.log(`Mode: ${mode}, lease ttl: ${leaseTtlMs}ms`);
++
++  const a = await startNode("a");
++  nodes.push(a);
++  ok("cluster runner starts", `${a.runner} ready in ${a.startedMs}ms at api ${a.apiPort}`);
++
++  // 1. Normal completion through the cluster client.
++  {
++    const messageId = `normal-${crypto.randomUUID()}`;
++    const accepted = await accept(a, {
++      messageId,
++      conversationId: "normal",
++      text: "normal",
++      chunkDelayMs: 120,
++    });
++    assert.equal(accepted.status, 200);
++    assert.equal(accepted.body.kind, "accepted");
++    const turn = await until("normal completion", async () => {
++      const current = await state(a, accepted.body.turnId);
++      return current.status === "completed" ? current : undefined;
++    });
++    assert.equal(turn.text, full(1));
++    assert.equal(turn.chunks.length, 3);
++    assert.equal(turn.attempts.length, 1);
++    assert.equal(startsFor(turn.turnId), 1);
++    observed.normal = {
++      acceptMs: accepted.body.ms,
++      status: turn.status,
++      text: turn.text,
++      chunks: turn.chunks.length,
++      attempts: turn.attempts.length,
++      inferenceStarts: startsFor(turn.turnId),
++    };
++    ok("normal completion", `3 chunks, completed, 1 start, accept ${accepted.body.ms}ms`);
++  }
++
++  // 2. A second runner joins. The same submission key sent to both nodes is one
++  //    message, one turn, one attempt and one provider start.
++  const b = await startNode("b");
++  nodes.push(b);
++  await until(
++    "both runners healthy",
++    async () =>
++      (await health(a, "none")).activeEntities >= 0 &&
++      (await health(b, "none")).activeEntities >= 0,
++  );
++  {
++    const messageId = `duplicate-${crypto.randomUUID()}`;
++    const input = {
++      messageId,
++      conversationId: "duplicate",
++      text: "duplicate",
++      chunkDelayMs: 100,
++    };
++    const [first, second] = await Promise.all([accept(a, input), accept(b, input)]);
++    assert.equal(first.status, 200);
++    assert.equal(second.status, 200);
++    assert.equal(first.body.turnId, second.body.turnId);
++    assert.equal(first.body.attemptId, second.body.attemptId);
++    assert.equal(
++      [first.body.kind, second.body.kind].filter((kind) => kind === "existing").length,
++      1,
++    );
++    await until("duplicate completion", async () => {
++      const current = await state(a, first.body.turnId);
++      return current.status === "completed" ? current : undefined;
++    });
++    const turn = await state(a, first.body.turnId);
++    assert.equal(turn.attempts.length, 1);
++    assert.equal(startsFor(turn.turnId), 1);
++    observed.duplicateReceipt = {
++      sameTurn: first.body.turnId === second.body.turnId,
++      kinds: [first.body.kind, second.body.kind],
++      attempts: turn.attempts.length,
++      inferenceStarts: startsFor(turn.turnId),
++    };
++    ok(
++      "duplicate receipt across nodes",
++      `same turn, kinds ${first.body.kind}/${second.body.kind}, 1 attempt, 1 start`,
++    );
++  }
++
++  // 3. Stop keeps the committed prefix. The late write depends on the fence.
++  {
++    const messageId = `stop-${crypto.randomUUID()}`;
++    const accepted = await accept(a, {
++      messageId,
++      conversationId: "stop",
++      text: "stop",
++      chunkDelayMs: 400,
++    });
++    assert.equal(accepted.status, 200);
++    await until("first chunk before stop", async () => {
++      const current = await state(a, accepted.body.turnId);
++      return current.chunks.length >= 1 ? current : undefined;
++    });
++    const stopOwner = await until("owner before stop", () => ownerOf(accepted.body.turnId));
++    const stopped = await call<{ kind: string }>(
++      stopOwner,
++      "POST",
++      `/api/turns/${accepted.body.turnId}/stop`,
++    );
++    assert.equal(stopped.status, 200);
++    assert.equal(stopped.body.kind, "stopped");
++    const after = await until("stopped state", async () => {
++      const current = await state(a, accepted.body.turnId);
++      return current.status === "stopped" ? current : undefined;
++    });
++    assert.equal(after.text, chunk(1, 1));
++    const produced = nodes.reduce(
++      (total, node) => total + eventsFor(node.events, accepted.body.turnId, "produced").length,
++      0,
++    );
++    assert.ok(produced >= 1);
++    const late = await call<{ outcome: string }>(stopOwner, "POST", "/api/debug/append", {
++      turnId: accepted.body.turnId,
++      seq: after.chunks.length + 1,
++      text: "late write after stop",
++    });
++    if (mode === "application") assert.equal(late.body.outcome, "turn_not_running");
++    else assert.equal(late.body.outcome, "committed");
++    const final = await state(a, accepted.body.turnId);
++    observed.stop = {
++      status: final.status,
++      text: final.text,
++      produced,
++      committed: final.chunks.length,
++      discarded: produced - final.chunks.length,
++      lateWrite: late.body.outcome,
++    };
++    ok(
++      "Stop keeps the committed prefix",
++      `${produced} produced, ${final.chunks.length} committed, status ${final.status}`,
++    );
++    if (mode === "application") {
++      assert.equal(final.text, chunk(1, 1));
++      const retry = await call<{ kind: string; attemptNumber?: number }>(
++        stopOwner,
++        "POST",
++        `/api/turns/${accepted.body.turnId}/retry`,
++      );
++      assert.equal(retry.status, 200);
++      assert.equal(retry.body.attemptNumber, 2);
++      const retried = await until("retry completion", async () => {
++        const current = await state(a, accepted.body.turnId);
++        return current.status === "completed" ? current : undefined;
++      });
++      assert.equal(retried.text, chunk(1, 1) + full(2));
++      assert.equal(retried.attempts.length, 2);
++      assert.equal(startsFor(retried.turnId), 2);
++      ok("retry after Stop opens attempt 2", `completed with prefix plus attempt 2, 2 starts`);
++    } else {
++      noted(
++        "control: Stop does not fence a late write",
++        `late write ${late.body.outcome}, text now ${JSON.stringify(final.text)}`,
++      );
++    }
++  }
++
++  // 4. Freeze the shard owner past lock expiry, let the peer take the shard,
++  //    recover the turn there, resume the old owner and force late writes.
++  {
++    const messageId = `failover-${crypto.randomUUID()}`;
++    const accepted = await accept(a, {
++      messageId,
++      conversationId: "failover",
++      text: "failover",
++      chunkDelayMs: 900,
++    });
++    assert.equal(accepted.status, 200);
++    const turnId = accepted.body.turnId;
++    await until("first chunk before freeze", async () => {
++      const current = await state(a, turnId);
++      return current.chunks.length >= 1 ? current : undefined;
++    });
++    const owner = await until("shard owner", () => ownerOf(turnId));
++    const peer = peerOf(owner);
++    const producedAtFreeze = eventsFor(owner.events, turnId, "produced").length;
++
++    owner.child.kill("SIGSTOP");
++    const frozenAt = Date.now();
++    const takeoverMs = await until(
++      "peer owns the shard",
++      async () => ((await health(peer, turnId)).ownsTurnShard ? Date.now() - frozenAt : undefined),
++      20_000,
++    );
++    const recoveredAt = Date.now();
++    const recovery = await recover(peer, turnId);
++    assert.equal(recovery.kind, "recovered");
++    const recoverMs = Date.now() - recoveredAt;
++    const atTakeover = await state(peer, turnId);
++    assert.equal(atTakeover.status, "interrupted");
++    assert.equal(atTakeover.text, chunk(1, 1));
++
++    owner.child.kill("SIGCONT");
++    if (mode === "none") {
++      // Without a fence the old owner's detached generation keeps writing, so
++      // let it finish before forcing the extra late writes.
++      await until(
++        "old owner finishes after resume",
++        async () => {
++          const current = await state(peer, turnId);
++          return current.chunks.length >= 3 ? current : undefined;
++        },
++        15_000,
++      );
++    } else {
++      await sleep(400);
++    }
++    const beforeStale = await state(peer, turnId);
++    const staleAppend = await call<{ outcome: string }>(owner, "POST", "/api/debug/append", {
++      turnId,
++      seq: beforeStale.chunks.length + 1,
++      text: "stale from old owner",
++    });
++    const staleFinish = await call<{ closed: boolean }>(owner, "POST", "/api/debug/finish", {
++      turnId,
++      status: "completed",
++    });
++    await sleep(1500);
++    const final = await state(peer, turnId);
++    const guards = (
++      await call<{ guards: Record<string, number> }>(peer, "GET", `/api/stats?turn=${turnId}`)
++    ).body.guards;
++    const produced = eventsFor(owner.events, turnId, "produced").length;
++    const firstCommitted = final.chunks[0]?.committed_at;
++    const firstProduced = eventsFor(owner.events, turnId, "produced")[0]?.at;
++    const commitLatencyMs =
++      firstProduced && firstCommitted
++        ? Date.parse(firstCommitted) - Date.parse(firstProduced)
++        : null;
++
++    observed.failover = {
++      owner: owner.name,
++      peer: peer.name,
++      producedAtFreeze,
++      producedAfterResume: produced,
++      takeoverMs,
++      recoverMs,
++      statusAtTakeover: atTakeover.status,
++      epochAtTakeover: atTakeover.epoch,
++      staleAppend: staleAppend.body.outcome,
++      staleFinishClosed: staleFinish.body.closed,
++      finalStatus: final.status,
++      finalEpoch: final.epoch,
++      finalText: final.text,
++      attempts: final.attempts.map((attempt) => ({
++        status: attempt.status,
++        runner: attempt.runner,
++      })),
++      guards,
++      commitLatencyMs,
++      starts: startsFor(turnId),
++    };
++
++    if (mode === "application") {
++      assert.ok(
++        ["owner_mismatch", "turn_not_running"].includes(staleAppend.body.outcome),
++        `stale append fenced, got ${staleAppend.body.outcome}`,
++      );
++      assert.equal(staleFinish.body.closed, false);
++      assert.equal(final.status, "interrupted");
++      assert.equal(final.epoch, atTakeover.epoch);
++      assert.equal(final.text, chunk(1, 1));
++      assert.equal(final.attempts.length, 1);
++      assert.equal(final.attempts[0]!.status, "interrupted");
++      assert.ok((guards.owner_mismatch ?? 0) + (guards.terminal_completed_fenced ?? 0) > 0);
++      ok(
++        "freeze past takeover fences the old owner",
++        `takeover ${takeoverMs}ms, recover ${recoverMs}ms, stale append ${staleAppend.body.outcome}, stale finish ${staleFinish.body.closed}, final interrupted`,
++      );
++    } else {
++      assert.equal(staleAppend.body.outcome, "committed");
++      assert.equal(staleFinish.body.closed, true);
++      assert.equal(final.status, "completed");
++      assert.ok(final.text.includes("stale from old owner"));
++      noted(
++        "control: cluster alone lets the old owner finalize",
++        `stale append ${staleAppend.body.outcome}, stale finish ${staleFinish.body.closed}, final ${final.status}, text ${JSON.stringify(final.text)}`,
++      );
++    }
++
++    // 5. Only an explicit retry opens a second attempt under the new owner.
++    if (mode === "application") {
++      const retry = await call<{ kind: string; attemptNumber?: number }>(
++        peer,
++        "POST",
++        `/api/turns/${turnId}/retry`,
++      );
++      assert.equal(retry.status, 200);
++      assert.equal(retry.body.attemptNumber, 2);
++      const completed = await until("failover retry completion", async () => {
++        const current = await state(peer, turnId);
++        return current.status === "completed" ? current : undefined;
++      });
++      assert.equal(completed.text, chunk(1, 1) + full(2));
++      assert.equal(completed.attempts.length, 2);
++      assert.equal(completed.attempts[0]!.status, "interrupted");
++      assert.equal(completed.attempts[0]!.epoch, 1);
++      assert.equal(completed.attempts[1]!.status, "completed");
++      assert.equal(completed.attempts[1]!.runner, completed.owner);
++      assert.equal(completed.attempts[1]!.epoch, completed.epoch);
++      assert.equal(startsFor(turnId), 2);
++      observed.failoverRetry = {
++        owner: completed.owner,
++        epoch: completed.epoch,
++        attemptRunners: completed.attempts.map((attempt) => attempt.runner),
++        startsByNode: Object.fromEntries(
++          nodes.map((node) => [node.name, eventsFor(node.events, turnId, "start").length]),
++        ),
++      };
++      ok(
++        "retry after takeover completes under one owner",
++        `prefix plus attempt 2, 2 starts, runner ${completed.owner} at epoch ${completed.epoch}`,
++      );
++
++      // 6. Kill the new owner mid-generation; a third runner recovers the same
++      //    committed prefix without a silent provider start.
++      const crashMessage = `crash-${crypto.randomUUID()}`;
++      const crashAccepted = await accept(peer, {
++        messageId: crashMessage,
++        conversationId: "crash",
++        text: "crash",
++        chunkDelayMs: 700,
++      });
++      assert.equal(crashAccepted.status, 200);
++      const crashTurnId = crashAccepted.body.turnId;
++      const crashOwner = await until("owner of the crash turn", () => ownerOf(crashTurnId));
++      await until("first chunk before kill", async () => {
++        const current = await state(crashOwner, crashTurnId);
++        return current.chunks.length >= 1 ? current : undefined;
++      });
++      const beforeKill = await state(crashOwner, crashTurnId);
++      const producedBeforeKill = eventsFor(crashOwner.events, crashTurnId, "produced").length;
++      crashOwner.child.kill("SIGKILL");
++      crashOwner.dead = true;
++      const c = await startNode("c");
++      nodes.push(c);
++      await until("a live runner owns the crash shard", () => ownerOf(crashTurnId), 20_000);
++      const recovered = await recover(c, crashTurnId);
++      assert.equal(recovered.kind, "recovered");
++      const afterCrash = await state(c, crashTurnId);
++      assert.equal(afterCrash.status, "interrupted");
++      assert.equal(afterCrash.text, beforeKill.text);
++      assert.equal(afterCrash.attempts.length, 1);
++      assert.equal(startsFor(crashTurnId), 1);
++      await sleep(600);
++      const stillInterrupted = await state(c, crashTurnId);
++      assert.equal(stillInterrupted.status, "interrupted");
++      assert.equal(startsFor(crashTurnId), 1);
++      const crashRetry = await call<{ attemptNumber?: number }>(
++        c,
++        "POST",
++        `/api/turns/${crashTurnId}/retry`,
++      );
++      assert.equal(crashRetry.status, 200);
++      assert.equal(crashRetry.body.attemptNumber, 2);
++      const recoveredTurn = await until("crash retry completion", async () => {
++        const current = await state(c, crashTurnId);
++        return current.status === "completed" ? current : undefined;
++      });
++      assert.equal(recoveredTurn.text, beforeKill.text + full(2));
++      observed.durability = {
++        producedBeforeKill,
++        committedBeforeKill: beforeKill.chunks.length,
++        lost: producedBeforeKill - beforeKill.chunks.length,
++        statusAfterTakeover: afterCrash.status,
++        textAfterTakeover: afterCrash.text,
++        startsInThirdRunnerBeforeRetry: 0,
++        statusAfterRetry: recoveredTurn.status,
++        textAfterRetry: recoveredTurn.text,
++        ownerAfterRetry: recoveredTurn.owner,
++        startsTotal: startsFor(crashTurnId),
++      };
++      ok(
++        "killed owner preserves the committed prefix",
++        `${producedBeforeKill} produced, ${beforeKill.chunks.length} committed, interrupted, no silent start`,
++      );
++
++      // 7. Cluster routing overhead against the same acceptance in SQL.
++      const clusterMs: number[] = [];
++      const localMs: number[] = [];
++      for (let index = 0; index < 5; index++) {
++        const messageId = `bench-${index}-${crypto.randomUUID()}`;
++        const viaCluster = await accept(c, {
++          messageId,
++          conversationId: "bench",
++          text: "bench",
++          chunkDelayMs: 0,
++        });
++        assert.equal(viaCluster.status, 200);
++        clusterMs.push(viaCluster.body.ms);
++        await until("bench completion", async () => {
++          const current = await state(c, viaCluster.body.turnId);
++          return current.status === "completed" ? current : undefined;
++        });
++        const local = await call<{ ms: number }>(c, "POST", "/api/debug/accept", {
++          messageId: `local-${messageId}`,
++          conversationId: "bench",
++          text: "bench",
++          chunkDelayMs: 0,
++        });
++        localMs.push(local.body.ms);
++      }
++      observed.overhead = {
++        clusterAcceptMs: clusterMs,
++        clusterAcceptP50: p50(clusterMs),
++        localAcceptMs: localMs,
++        localAcceptP50: p50(localMs),
++        startupMs: { a: a.startedMs, b: b.startedMs, c: c.startedMs },
++      };
++      ok(
++        "cluster acceptance overhead",
++        `p50 cluster ${p50(clusterMs)}ms vs local SQL ${p50(localMs)}ms`,
++      );
++    }
++  }
++
++  writeFileSync(
++    resolve(runDir, "observed.json"),
++    `${JSON.stringify({ runAt: new Date().toISOString(), project: postgres.project, mode, checks, observed }, null, 2)}\n`,
++  );
++  console.log(`\n${checks.length} checks recorded. Diagnostics: ${runDir}`);
++} catch (error) {
++  console.error(error);
++  writeFileSync(
++    resolve(runDir, "observed.json"),
++    `${JSON.stringify(
++      {
++        runAt: new Date().toISOString(),
++        project: postgres.project,
++        mode,
++        error: String(error),
++        checks,
++        observed,
++      },
++      null,
++      2,
++    )}\n`,
++  );
++  process.exitCode = 1;
++} finally {
++  for (const node of nodes) await stopNode(node);
++  postgres.down();
++}
+diff --git a/spikes/12-turn-ownership/cluster/store.ts b/spikes/12-turn-ownership/cluster/store.ts
+new file mode 100644
+index 0000000..a8f5098
+--- /dev/null
++++ b/spikes/12-turn-ownership/cluster/store.ts
+@@ -0,0 +1,425 @@
++// Application state for the cluster variant of the ownership contract. The
++// tables mirror the baseline spike, but ownership is per turn: a turn carries
++// the runner that owns it and a fencing epoch that every write must present.
++// `mode: "none"` is the control: it keeps only the guards an application would
++// have if it trusted the cluster's single-owner routing and nothing else.
++import { Effect } from "effect";
++import { Migrator, SqlClient } from "effect/sql";
++import type { AppendOutcome, AttemptStatus, MessageInput, TurnStatus } from "../domain.ts";
++
++export type FenceMode = "application" | "none";
++
++export const migrate = Migrator.make({})({
++  loader: Migrator.fromRecord({
++    "001_cluster_ownership": Effect.gen(function* () {
++      const sql = yield* SqlClient.SqlClient;
++      yield* sql`CREATE TABLE app_messages (
++        id text PRIMARY KEY,
++        conversation_id text NOT NULL,
++        text text NOT NULL,
++        created_at timestamptz NOT NULL DEFAULT now()
++      )`;
++      yield* sql`CREATE TABLE app_turns (
++        id text PRIMARY KEY,
++        message_id text NOT NULL REFERENCES app_messages(id),
++        supersedes text,
++        status text NOT NULL CHECK (status IN ('running', 'completed', 'stopped', 'failed', 'interrupted')),
++        owner text NOT NULL,
++        fence_epoch integer NOT NULL,
++        chunk_delay_ms integer NOT NULL DEFAULT 250,
++        created_at timestamptz NOT NULL DEFAULT now(),
++        updated_at timestamptz NOT NULL DEFAULT now()
++      )`;
++      yield* sql`CREATE INDEX app_turns_message ON app_turns (message_id, created_at)`;
++      yield* sql`CREATE TABLE app_attempts (
++        id text PRIMARY KEY,
++        turn_id text NOT NULL REFERENCES app_turns(id),
++        status text NOT NULL CHECK (status IN ('started', 'completed', 'stopped', 'failed', 'interrupted')),
++        runner text NOT NULL,
++        process_id text NOT NULL,
++        fence_epoch integer NOT NULL,
++        started_at timestamptz NOT NULL DEFAULT now(),
++        ended_at timestamptz
++      )`;
++      yield* sql`CREATE INDEX app_attempts_turn ON app_attempts (turn_id, started_at)`;
++      yield* sql`CREATE TABLE app_chunks (
++        turn_id text NOT NULL REFERENCES app_turns(id),
++        attempt_id text NOT NULL REFERENCES app_attempts(id),
++        seq integer NOT NULL,
++        text text NOT NULL,
++        committed_at timestamptz NOT NULL DEFAULT now(),
++        PRIMARY KEY (turn_id, seq)
++      )`;
++      yield* sql`CREATE TABLE app_guard_events (
++        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++        turn_id text NOT NULL,
++        attempt_id text,
++        kind text NOT NULL,
++        seq integer,
++        at timestamptz NOT NULL DEFAULT now()
++      )`;
++    }),
++  }),
++});
++
++interface TurnRow {
++  readonly id: string;
++  readonly message_id: string;
++  readonly status: TurnStatus;
++  readonly owner: string;
++  readonly fence_epoch: number;
++  readonly chunk_delay_ms: number;
++  readonly created_at: string;
++}
++
++interface AttemptRow {
++  readonly id: string;
++  readonly turn_id: string;
++  readonly status: AttemptStatus;
++  readonly runner: string;
++  readonly process_id: string;
++  readonly fence_epoch: number;
++  readonly started_at: string;
++  readonly ended_at: string | null;
++}
++
++export interface AcceptResult {
++  readonly kind: "accepted" | "existing";
++  readonly turnId: string;
++  readonly attemptId: string;
++  readonly status: TurnStatus;
++  readonly epoch: number;
++}
++
++const guard = (
++  sql: SqlClient.SqlClient,
++  event: {
++    turnId: string;
++    attemptId?: string;
++    kind: string;
++    seq?: number;
++  },
++) =>
++  sql`INSERT INTO app_guard_events (turn_id, attempt_id, kind, seq)
++    VALUES (${event.turnId}, ${event.attemptId ?? null}, ${event.kind}, ${event.seq ?? null})`;
++
++const turnRow = (sql: SqlClient.SqlClient, turnId: string) =>
++  sql<TurnRow>`
++    SELECT id, message_id, status, owner, fence_epoch, chunk_delay_ms, created_at::text AS created_at
++    FROM app_turns WHERE id = ${turnId}
++  `.pipe(Effect.map((rows) => rows[0] ?? null));
++
++const attemptRow = (sql: SqlClient.SqlClient, attemptId: string) =>
++  sql<AttemptRow>`
++    SELECT id, turn_id, status, runner, process_id, fence_epoch,
++      started_at::text AS started_at, ended_at::text AS ended_at
++    FROM app_attempts WHERE id = ${attemptId}
++  `.pipe(Effect.map((rows) => rows[0] ?? null));
++
++// Acceptance is idempotent by submission key. The insert on the message row is
++// the serialization point: a concurrent acceptance blocks on it and then sees
++// the committed turn, so one message yields one turn and one attempt.
++export const acceptMessage = Effect.fn("Store.acceptMessage")(function* (input: {
++  readonly message: MessageInput;
++  readonly turnId: string;
++  readonly owner: string;
++  readonly processId: string;
++}) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      yield* sql`INSERT INTO app_messages (id, conversation_id, text)
++        VALUES (${input.message.messageId}, ${input.message.conversationId}, ${input.message.text})
++        ON CONFLICT (id) DO NOTHING`;
++      const existing = yield* sql<TurnRow>`
++        SELECT id, message_id, status, owner, fence_epoch, chunk_delay_ms, created_at::text AS created_at
++        FROM app_turns WHERE message_id = ${input.message.messageId}
++        ORDER BY created_at DESC, id DESC LIMIT 1
++      `;
++      if (existing[0]) {
++        const attempt = yield* sql<{ id: string }>`
++          SELECT id FROM app_attempts WHERE turn_id = ${existing[0].id}
++          ORDER BY started_at DESC, id DESC LIMIT 1
++        `;
++        return {
++          kind: "existing",
++          turnId: existing[0].id,
++          attemptId: attempt[0]?.id ?? "",
++          status: existing[0].status,
++          epoch: existing[0].fence_epoch,
++        } satisfies AcceptResult;
++      }
++      const attemptId = crypto.randomUUID();
++      yield* sql`INSERT INTO app_turns (id, message_id, status, owner, fence_epoch, chunk_delay_ms)
++        VALUES (${input.turnId}, ${input.message.messageId}, 'running', ${input.owner}, 1, ${input.message.chunkDelayMs ?? 250})`;
++      yield* sql`INSERT INTO app_attempts (id, turn_id, status, runner, process_id, fence_epoch)
++        VALUES (${attemptId}, ${input.turnId}, 'started', ${input.owner}, ${input.processId}, 1)`;
++      return {
++        kind: "accepted",
++        turnId: input.turnId,
++        attemptId,
++        status: "running",
++        epoch: 1,
++      } satisfies AcceptResult;
++    }),
++  );
++});
++
++export interface TurnSnapshot {
++  readonly turnId: string;
++  readonly messageId: string;
++  readonly status: TurnStatus;
++  readonly owner: string;
++  readonly epoch: number;
++  readonly text: string;
++  readonly attempts: ReadonlyArray<{
++    readonly attemptId: string;
++    readonly status: AttemptStatus;
++    readonly runner: string;
++    readonly processId: string;
++    readonly epoch: number;
++    readonly startedAt: string;
++    readonly endedAt: string | null;
++  }>;
++  readonly chunks: ReadonlyArray<{
++    readonly seq: number;
++    readonly attempt_id: string;
++    readonly text: string;
++    readonly committed_at: string;
++  }>;
++}
++
++export const readTurn = Effect.fn("Store.readTurn")(function* (turnId: string) {
++  const sql = yield* SqlClient.SqlClient;
++  const turn = yield* turnRow(sql, turnId);
++  if (!turn) return null;
++  const attempts = yield* sql<AttemptRow>`
++    SELECT id, turn_id, status, runner, process_id, fence_epoch,
++      started_at::text AS started_at, ended_at::text AS ended_at
++    FROM app_attempts WHERE turn_id = ${turnId} ORDER BY started_at, id
++  `;
++  const chunks = yield* sql<{
++    seq: number;
++    attempt_id: string;
++    text: string;
++    committed_at: string;
++  }>`
++    SELECT seq, attempt_id, text, committed_at::text AS committed_at
++    FROM app_chunks WHERE turn_id = ${turnId} ORDER BY seq
++  `;
++  return {
++    turnId: turn.id,
++    messageId: turn.message_id,
++    status: turn.status,
++    owner: turn.owner,
++    epoch: turn.fence_epoch,
++    text: chunks.map((chunk) => chunk.text).join(""),
++    attempts: attempts.map((attempt) => ({
++      attemptId: attempt.id,
++      status: attempt.status,
++      runner: attempt.runner,
++      processId: attempt.process_id,
++      epoch: attempt.fence_epoch,
++      startedAt: attempt.started_at,
++      endedAt: attempt.ended_at,
++    })),
++    chunks,
++  } satisfies TurnSnapshot;
++});
++
++export const appendChunk = Effect.fn("Store.appendChunk")(function* (input: {
++  readonly turnId: string;
++  readonly attemptId: string;
++  readonly seq: number;
++  readonly text: string;
++  readonly mode: FenceMode;
++}) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      const record = (kind: AppendOutcome) =>
++        guard(sql, { turnId: input.turnId, attemptId: input.attemptId, kind, seq: input.seq }).pipe(
++          Effect.as(kind),
++        );
++      const attempt = yield* attemptRow(sql, input.attemptId);
++      if (!attempt || attempt.turn_id !== input.turnId) return yield* record("attempt_not_started");
++      if (input.mode === "application") {
++        const turn = yield* turnRow(sql, input.turnId);
++        if (!turn) return yield* record("turn_not_running");
++        if (turn.fence_epoch !== attempt.fence_epoch || turn.owner !== attempt.runner)
++          return yield* record("owner_mismatch");
++        if (turn.status !== "running") return yield* record("turn_not_running");
++        if (attempt.status !== "started") return yield* record("attempt_not_started");
++      }
++      const existing = yield* sql<{ text: string }>`
++        SELECT text FROM app_chunks WHERE turn_id = ${input.turnId} AND seq = ${input.seq}
++      `;
++      if (existing[0])
++        return yield* record(existing[0].text === input.text ? "duplicate" : "conflict");
++      const max = yield* sql<{ n: number }>`
++        SELECT coalesce(max(seq), 0)::int AS n FROM app_chunks WHERE turn_id = ${input.turnId}
++      `;
++      if (input.seq !== (max[0]?.n ?? 0) + 1) return yield* record("out_of_order");
++      const inserted = yield* sql<{ seq: number }>`
++        INSERT INTO app_chunks (turn_id, attempt_id, seq, text)
++        VALUES (${input.turnId}, ${input.attemptId}, ${input.seq}, ${input.text})
++        ON CONFLICT (turn_id, seq) DO NOTHING
++        RETURNING seq
++      `;
++      return inserted[0] ? "committed" : yield* record("duplicate");
++    }),
++  );
++});
++
++export const finishAttempt = Effect.fn("Store.finishAttempt")(function* (input: {
++  readonly turnId: string;
++  readonly attemptId: string;
++  readonly status: Exclude<AttemptStatus, "started">;
++  readonly mode: FenceMode;
++}) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      const attempt = yield* attemptRow(sql, input.attemptId);
++      if (!attempt || attempt.turn_id !== input.turnId) return false;
++      if (input.mode === "application") {
++        const turn = yield* turnRow(sql, input.turnId);
++        if (
++          !turn ||
++          turn.fence_epoch !== attempt.fence_epoch ||
++          turn.owner !== attempt.runner ||
++          turn.status !== "running"
++        ) {
++          yield* guard(sql, {
++            turnId: input.turnId,
++            attemptId: input.attemptId,
++            kind: `terminal_${input.status}_fenced`,
++          });
++          return false;
++        }
++      }
++      // The control has no fencing: a terminal write lands even if another
++      // runner already retired this attempt, which is double finalization.
++      const closed =
++        input.mode === "application"
++          ? yield* sql<{ id: string }>`
++            UPDATE app_attempts SET status = ${input.status}, ended_at = now()
++            WHERE id = ${input.attemptId} AND turn_id = ${input.turnId} AND status = 'started'
++            RETURNING id
++          `
++          : yield* sql<{ id: string }>`
++            UPDATE app_attempts SET status = ${input.status}, ended_at = now()
++            WHERE id = ${input.attemptId} AND turn_id = ${input.turnId}
++            RETURNING id
++          `;
++      if (!closed[0]) return false;
++      if (input.mode === "application") {
++        yield* sql`UPDATE app_turns SET status = ${input.status}, updated_at = now()
++          WHERE id = ${input.turnId} AND status = 'running'
++          AND owner = ${attempt.runner} AND fence_epoch = ${attempt.fence_epoch}`;
++      } else {
++        yield* sql`UPDATE app_turns SET status = ${input.status}, updated_at = now()
++          WHERE id = ${input.turnId}`;
++      }
++      return true;
++    }),
++  );
++});
++
++// Taking over a running turn is an application decision. The cluster moved the
++// shard, but it cannot know whether the previous owner is finished writing, so
++// recovery claims a new epoch and retires the old owner's attempt.
++export const recoverTurn = Effect.fn("Store.recoverTurn")(function* (input: {
++  readonly turnId: string;
++  readonly owner: string;
++  readonly mode: FenceMode;
++}) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      const turn = yield* sql<TurnRow>`
++        SELECT id, message_id, status, owner, fence_epoch, chunk_delay_ms, created_at::text AS created_at
++        FROM app_turns WHERE id = ${input.turnId} FOR UPDATE
++      `.pipe(Effect.map((rows) => rows[0] ?? null));
++      if (!turn) return { kind: "not_found" } as const;
++      if (turn.status !== "running" || turn.owner === input.owner)
++        return { kind: "unchanged", status: turn.status, epoch: turn.fence_epoch } as const;
++      const epoch = input.mode === "application" ? turn.fence_epoch + 1 : turn.fence_epoch;
++      yield* sql`UPDATE app_turns SET status = 'interrupted', fence_epoch = ${epoch}, updated_at = now()
++        WHERE id = ${input.turnId}`;
++      yield* sql`UPDATE app_attempts SET status = 'interrupted', ended_at = now()
++        WHERE turn_id = ${input.turnId} AND status = 'started'`;
++      return { kind: "recovered", status: "interrupted", epoch } as const;
++    }),
++  );
++});
++
++export const stopTurn = Effect.fn("Store.stopTurn")(function* (input: {
++  readonly turnId: string;
++  readonly owner: string;
++  readonly mode: FenceMode;
++}) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      const turn = yield* turnRow(sql, input.turnId);
++      if (!turn) return { kind: "not_found" } as const;
++      if (turn.status !== "running") return { kind: "unchanged", status: turn.status } as const;
++      if (turn.owner !== input.owner) return { kind: "not_owner", status: turn.status } as const;
++      yield* sql`UPDATE app_turns SET status = 'stopped', updated_at = now()
++        WHERE id = ${input.turnId} AND status = 'running' AND owner = ${input.owner}`;
++      yield* sql`UPDATE app_attempts SET status = 'stopped', ended_at = now()
++        WHERE turn_id = ${input.turnId} AND status = 'started'`;
++      return { kind: "stopped", status: "stopped" } as const;
++    }),
++  );
++});
++
++export const startAttempt = Effect.fn("Store.startAttempt")(function* (input: {
++  readonly turnId: string;
++  readonly owner: string;
++  readonly processId: string;
++  readonly mode: FenceMode;
++}) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      const turn = yield* sql<TurnRow>`
++        SELECT id, message_id, status, owner, fence_epoch, chunk_delay_ms, created_at::text AS created_at
++        FROM app_turns WHERE id = ${input.turnId} FOR UPDATE
++      `.pipe(Effect.map((rows) => rows[0] ?? null));
++      if (!turn) return { kind: "not_found" } as const;
++      if (turn.status === "running" || turn.status === "completed")
++        return { kind: "invalid", status: turn.status } as const;
++      const started = yield* sql<{ id: string }>`
++        SELECT id FROM app_attempts WHERE turn_id = ${input.turnId} AND status = 'started'
++      `;
++      if (started[0]) return { kind: "invalid", status: turn.status } as const;
++      const epoch = input.mode === "application" ? turn.fence_epoch + 1 : turn.fence_epoch;
++      const attemptId = crypto.randomUUID();
++      yield* sql`UPDATE app_turns SET status = 'running', owner = ${input.owner},
++        fence_epoch = ${epoch}, updated_at = now() WHERE id = ${input.turnId}`;
++      yield* sql`INSERT INTO app_attempts (id, turn_id, status, runner, process_id, fence_epoch)
++        VALUES (${attemptId}, ${input.turnId}, 'started', ${input.owner}, ${input.processId}, ${epoch})`;
++      const count = yield* sql<{ n: number }>`
++        SELECT count(*)::int AS n FROM app_attempts WHERE turn_id = ${input.turnId}
++      `;
++      return {
++        kind: "started",
++        attemptId,
++        attemptNumber: count[0]?.n ?? 1,
++        epoch,
++        chunkDelayMs: turn.chunk_delay_ms,
++      } as const;
++    }),
++  );
++});
++
++export const guardCounts = Effect.fn("Store.guardCounts")(function* (turnId: string) {
++  const sql = yield* SqlClient.SqlClient;
++  const rows = yield* sql<{ kind: string; n: number }>`
++    SELECT kind, count(*)::int AS n FROM app_guard_events
++    WHERE turn_id = ${turnId} GROUP BY kind
++  `;
++  return Object.fromEntries(rows.map((row) => [row.kind, row.n]));
++});
+diff --git a/spikes/12-turn-ownership/cluster/transport.ts b/spikes/12-turn-ownership/cluster/transport.ts
+new file mode 100644
+index 0000000..ce78d9a
+--- /dev/null
++++ b/spikes/12-turn-ownership/cluster/transport.ts
+@@ -0,0 +1,126 @@
++// The installed Effect 4.2.1 cluster speaks runner RPCs through an
++// `RpcServer.Protocol`. `@effect/platform-node` is not a dependency of this
++// repository, so this file supplies the smallest HTTP transport that the cluster
++// itself exposes: `HttpRunner.toHttpEffect` for serving and
++// `HttpRunner.layerClientProtocolHttpDefault` + `FetchHttpClient` for dialing.
++// The node:http server only converts between node and Web requests/responses;
++// routing, framing and persistence stay inside Effect Cluster.
++import { once } from "node:events";
++import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
++import { Effect, type ManagedRuntime, Scope } from "effect";
++import { HttpRunner, MessageStorage, Sharding } from "effect/cluster";
++import { HttpServerRequest, HttpServerResponse } from "effect/http";
++import type { RpcSerialization } from "effect/rpc";
++
++const readBody = async (req: IncomingMessage) => {
++  const chunks: Array<Buffer> = [];
++  for await (const chunk of req) chunks.push(Buffer.from(chunk));
++  return Buffer.concat(chunks);
++};
++
++const headersOf = (req: IncomingMessage) => {
++  const headers = new Headers();
++  for (const [name, value] of Object.entries(req.headers)) {
++    if (value === undefined) continue;
++    for (const item of Array.isArray(value) ? value : [value]) headers.append(name, item);
++  }
++  return headers;
++};
++
++export interface BoundServer {
++  readonly server: Server;
++  readonly port: number;
++  readonly close: () => Promise<void>;
++}
++
++export const listen = async (route: (req: Request) => Promise<Response>): Promise<BoundServer> => {
++  const server = createServer((req, res) => {
++    void (async () => {
++      try {
++        const body = await readBody(req);
++        const request = new Request(`http://127.0.0.1${req.url ?? "/"}`, {
++          method: req.method ?? "GET",
++          headers: headersOf(req),
++          body: body.length === 0 ? undefined : body,
++        });
++        const response = await route(request);
++        res.writeHead(response.status, Object.fromEntries(response.headers));
++        res.end(Buffer.from(await response.arrayBuffer()));
++      } catch (error) {
++        console.error("request failed", error);
++        if (!res.headersSent) {
++          res.writeHead(500, { "content-type": "application/json" });
++          res.end(JSON.stringify({ error: String(error) }));
++        } else {
++          res.end();
++        }
++      }
++    })();
++  });
++  server.listen(0, "127.0.0.1");
++  if (!server.listening) await once(server, "listening");
++  const address = server.address();
++  if (!address || typeof address === "string") throw new Error("server has no port");
++  return {
++    server,
++    port: address.port,
++    close: async () => {
++      server.closeAllConnections();
++      server.close();
++      await once(server, "close").catch(() => undefined);
++    },
++  };
++};
++
++// Attach the cluster runner RPC protocol to an already-bound node server, so the
++// runner address in `ShardingConfig` matches the port peers dial.
++type RunnerServices =
++  | Sharding.Sharding
++  | MessageStorage.MessageStorage
++  | RpcSerialization.RpcSerialization;
++
++export const serveRunner = async (
++  runtime: ManagedRuntime.ManagedRuntime<RunnerServices, never>,
++  scope: Scope.Scope,
++  server: Server,
++): Promise<void> => {
++  const httpEffect = await runtime.runPromise(
++    Effect.provideService(HttpRunner.toHttpEffect, Scope.Scope, scope),
++  );
++  server.removeAllListeners("request");
++  server.on("request", (req: IncomingMessage, res: ServerResponse) => {
++    void (async () => {
++      try {
++        const body = await readBody(req);
++        const request = new Request("http://127.0.0.1/", {
++          method: req.method ?? "POST",
++          headers: headersOf(req),
++          body: body.length === 0 ? undefined : body,
++        });
++        const response = await runtime.runPromise(
++          Effect.scoped(
++            httpEffect.pipe(
++              Effect.provideService(
++                HttpServerRequest.HttpServerRequest,
++                HttpServerRequest.fromWeb(request),
++              ),
++            ),
++          ),
++        );
++        const web = HttpServerResponse.toWeb(response);
++        res.writeHead(web.status, Object.fromEntries(web.headers));
++        res.end(Buffer.from(await web.arrayBuffer()));
++      } catch (error) {
++        console.error("runner transport failed", error);
++        if (!res.headersSent) res.writeHead(500);
++        res.end();
++      }
++    })();
++  });
++};
++
++export const json = (status: number, body: unknown) =>
++  new Response(JSON.stringify(body), {
++    status,
++    headers: { "content-type": "application/json" },
++  });
+diff --git a/spikes/12-turn-ownership/tsconfig.json b/spikes/12-turn-ownership/tsconfig.json
+index 1fcfc7e..eca7f23 100644
+--- a/spikes/12-turn-ownership/tsconfig.json
++++ b/spikes/12-turn-ownership/tsconfig.json
+@@ -3 +3 @@
+-  "include": ["./*.ts"]
++  "include": ["./**/*.ts"]

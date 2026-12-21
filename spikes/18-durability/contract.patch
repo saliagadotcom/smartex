@@ -1,0 +1,79 @@
+diff --git a/spikes/12-turn-ownership/scenario.ts b/spikes/12-turn-ownership/scenario.ts
+index fd5937b..56ea7d8 100644
+--- a/spikes/12-turn-ownership/scenario.ts
++++ b/spikes/12-turn-ownership/scenario.ts
+@@ -207 +207 @@ async function* stream(handle: ServerHandle, turnId: string, cursor = 0): AsyncG
+-    signal: controller.signal,
++    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+@@ -511 +511 @@ try {
+-  // 6. Abrupt kill after the first committed partial, restart on the same database.
++  // 6. Lose the receipt, detach twice, then kill the worker before completion.
+@@ -514 +514 @@ try {
+-    const accepted = await accept(primary, {
++    const input = {
+@@ -518,0 +519,5 @@ try {
++    };
++    const lost = await fetch(`${primary.url}/api/messages`, {
++      method: "POST",
++      headers: { "content-type": "application/json" },
++      body: JSON.stringify(input),
+@@ -520,5 +525,20 @@ try {
+-    const beforeKill = await until("first committed partial before kill", async () => {
+-      const current = await turnFor(primary, messageId);
+-      return current && current.chunks.length >= 1 ? current : undefined;
+-    });
+-    assert.equal(beforeKill.text, chunk(1, 1));
++    assert.equal(lost.status, 200);
++    await lost.body!.cancel();
++    const accepted = await accept(primary, input);
++    assert.equal(accepted.status, 200);
++    assert.equal(accepted.body.reused, true);
++    const { turnId, attemptId } = accepted.body;
++    let visible = "";
++    for (const cursor of [0, 1]) {
++      for await (const frame of stream(primary, turnId, cursor)) {
++        assert.equal(frame.event, "delta");
++        assert.equal(frame.data.attemptId, attemptId);
++        assert.equal(frame.data.seq, cursor + 1);
++        visible += frame.data.text;
++        break;
++      }
++      assert.equal(visible, cursor === 0 ? chunk(1, 1) : chunk(1, 1) + chunk(1, 2));
++    }
++    const beforeKill = (await turnFor(primary, messageId))!;
++    assert.equal(beforeKill.text, visible);
++    assert.equal(beforeKill.status, "running");
+@@ -561,0 +582,14 @@ try {
++    assert.equal(interrupted.turnId, turnId);
++    assert.equal(interrupted.attempts[0]!.attemptId, attemptId);
++    assert.equal(dbCount(`select count(*) from messages where id = '${messageId}'`), 1);
++    assert.equal(dbCount(`select count(*) from turns where message_id = '${messageId}'`), 1);
++    assert.equal(eventsFor(primary.events, turnId, "start").length, 1);
++    const replay: SseEvent[] = [];
++    for await (const frame of stream(restarted, turnId, 2)) replay.push(frame);
++    assert.deepEqual(
++      replay.map((event) => event.event),
++      ["status"],
++    );
++    assert.equal(replay[0]!.data.status, "interrupted");
++    assert.equal(replay[0]!.data.text, visible);
++    ok("lost receipt and two detachments", "one message, one turn, two visible chunks recovered");
+@@ -596 +630 @@ try {
+-    assert.equal(status.data.text, `${chunk(1, 1)}${full(2)}`);
++    assert.equal(status.data.text, visible + full(2));
+@@ -600 +634,6 @@ try {
+-    assert.equal(afterRetry.text, `${chunk(1, 1)}${full(2)}`);
++    assert.equal(afterRetry.text, visible + full(2));
++    assert.notEqual(retry.body.attemptId, attemptId);
++    assert.deepEqual(
++      afterRetry.chunks.map((c) => c.attemptId),
++      [attemptId, attemptId, ...Array(3).fill(retry.body.attemptId)],
++    );
+@@ -784 +823 @@ try {
+-    resolve(here, "observed.json"),
++    resolve(runDir, "observed.json"),
+@@ -791 +830 @@ try {
+-    resolve(here, "observed.json"),
++    resolve(runDir, "observed.json"),
+@@ -804,0 +844 @@ try {
++    process.exitCode = 1;

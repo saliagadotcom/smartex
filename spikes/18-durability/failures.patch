@@ -1,0 +1,1656 @@
+diff --git a/spikes/12-turn-ownership/database.ts b/spikes/12-turn-ownership/database.ts
+index 8a7d1e7..293c015 100644
+--- a/spikes/12-turn-ownership/database.ts
++++ b/spikes/12-turn-ownership/database.ts
+@@ -38,0 +39 @@ export const migrate = Migrator.make({})({
++        fail_after integer,
+@@ -59,0 +61,6 @@ export const migrate = Migrator.make({})({
++      yield* sql`CREATE TABLE turn_snapshots (
++        turn_id text PRIMARY KEY REFERENCES turns(id),
++        through_seq integer NOT NULL,
++        text text NOT NULL,
++        created_at timestamptz NOT NULL DEFAULT now()
++      )`;
+@@ -83,0 +91 @@ interface TurnRow {
++  readonly fail_after: number | null;
+@@ -195,0 +204 @@ export type AcceptResult =
++  | { readonly kind: "conflict" }
+@@ -201,0 +211 @@ export type AcceptResult =
++      readonly failAfter?: number;
+@@ -215,0 +226,8 @@ export const acceptMessage = Effect.fn("Db.acceptMessage")(function* (
++      const message = yield* sql<{ conversation_id: string; text: string }>`
++        SELECT conversation_id, text FROM messages WHERE id = ${input.messageId}
++      `;
++      if (
++        message[0] &&
++        (message[0].conversation_id !== input.conversationId || message[0].text !== input.text)
++      )
++        return { kind: "conflict" } as const;
+@@ -217 +235 @@ export const acceptMessage = Effect.fn("Db.acceptMessage")(function* (
+-        SELECT id, message_id, status, owner_id, supersedes, chunk_delay_ms, created_at::text AS created_at
++        SELECT id, message_id, status, owner_id, supersedes, chunk_delay_ms, fail_after, created_at::text AS created_at
+@@ -233,2 +251,2 @@ export const acceptMessage = Effect.fn("Db.acceptMessage")(function* (
+-      yield* sql`INSERT INTO turns (id, message_id, status, owner_id, chunk_delay_ms)
+-        VALUES (${turnId}, ${input.messageId}, 'running', ${ownerId}, ${input.chunkDelayMs ?? 250})`;
++      yield* sql`INSERT INTO turns (id, message_id, status, owner_id, chunk_delay_ms, fail_after)
++        VALUES (${turnId}, ${input.messageId}, 'running', ${ownerId}, ${input.chunkDelayMs ?? 250}, ${input.failAfter ?? null})`;
+@@ -242,0 +261 @@ export const acceptMessage = Effect.fn("Db.acceptMessage")(function* (
++        failAfter: input.failAfter,
+@@ -273 +292 @@ export const startAttempt = Effect.fn("Db.startAttempt")(function* (
+-        SELECT id, message_id, status, owner_id, supersedes, chunk_delay_ms, created_at::text AS created_at
++        SELECT id, message_id, status, owner_id, supersedes, chunk_delay_ms, fail_after, created_at::text AS created_at
+@@ -353 +372,9 @@ export const finishAttempt = Effect.fn("Db.finishAttempt")(function* (
+-      if ((yield* leaseOwner(sql)) !== ownerId) return false;
++      if ((yield* leaseOwner(sql)) !== ownerId) return "not_owner" as const;
++      // Lock the turn before the attempt, matching stopTurn and appendChunk, so
++      // a concurrent Stop and finalization cannot deadlock.
++      const turns = yield* sql<{ status: TurnStatus; owner_id: string }>`
++        SELECT status, owner_id FROM turns WHERE id = ${turnId} FOR UPDATE
++      `;
++      const turn = turns[0];
++      if (!turn) return "not_started" as const;
++      if (turn.owner_id !== ownerId) return "not_owner" as const;
+@@ -359 +386 @@ export const finishAttempt = Effect.fn("Db.finishAttempt")(function* (
+-      if (!closed[0]) return false;
++      if (!closed[0]) return "not_started" as const;
+@@ -362 +389 @@ export const finishAttempt = Effect.fn("Db.finishAttempt")(function* (
+-      return true;
++      return "closed" as const;
+@@ -375,0 +403 @@ export const appendChunk = Effect.fn("Db.appendChunk")(function* (input: {
++  final?: boolean;
+@@ -389 +417 @@ export const appendChunk = Effect.fn("Db.appendChunk")(function* (input: {
+-        SELECT status, owner_id FROM turns WHERE id = ${input.turnId}
++        SELECT status, owner_id FROM turns WHERE id = ${input.turnId} FOR UPDATE
+@@ -398,0 +427,10 @@ export const appendChunk = Effect.fn("Db.appendChunk")(function* (input: {
++      // Finalization is part of the final chunk's transaction, under the turn
++      // row lock. Stop either commits first (this append sees `stopped`) or
++      // waits and sees `completed`; it can never acknowledge a stop after the
++      // whole answer is committed.
++      const finalize = Effect.gen(function* () {
++        yield* sql`UPDATE attempts SET status = 'completed', ended_at = now()
++          WHERE id = ${input.attemptId} AND turn_id = ${input.turnId} AND status = 'started'`;
++        yield* sql`UPDATE turns SET status = 'completed', updated_at = now()
++          WHERE id = ${input.turnId} AND status = 'running' AND owner_id = ${input.ownerId}`;
++      });
+@@ -402,2 +440,5 @@ export const appendChunk = Effect.fn("Db.appendChunk")(function* (input: {
+-      if (existing[0])
+-        return yield* record(existing[0].text === input.text ? "duplicate" : "conflict");
++      if (existing[0]) {
++        if (existing[0].text !== input.text) return yield* record("conflict");
++        if (input.final) yield* finalize;
++        return yield* record("duplicate");
++      }
+@@ -407 +448,3 @@ export const appendChunk = Effect.fn("Db.appendChunk")(function* (input: {
+-      if (input.seq !== (max[0]?.n ?? 0) + 1) return yield* record("out_of_order");
++      const stored = yield* snapshot(input.turnId);
++      const highest = Math.max(max[0]?.n ?? 0, stored?.through_seq ?? 0);
++      if (input.seq !== highest + 1) return yield* record("out_of_order");
+@@ -414 +457,5 @@ export const appendChunk = Effect.fn("Db.appendChunk")(function* (input: {
+-      return inserted[0] ? "committed" : yield* record("duplicate");
++      if (inserted[0]) {
++        if (input.final) yield* finalize;
++        return "committed";
++      }
++      return yield* record("duplicate");
+@@ -424 +471,2 @@ export const maxSeq = Effect.fn("Db.maxSeq")(function* (turnId: string) {
+-  return rows[0]?.n ?? 0;
++  const stored = yield* snapshot(turnId);
++  return Math.max(rows[0]?.n ?? 0, stored?.through_seq ?? 0);
+@@ -430 +478 @@ export const getTurn = Effect.fn("Db.getTurn")(function* (turnId: string) {
+-    SELECT id, message_id, status, owner_id, supersedes, chunk_delay_ms, created_at::text AS created_at
++    SELECT id, message_id, status, owner_id, supersedes, chunk_delay_ms, fail_after, created_at::text AS created_at
+@@ -451,0 +500,49 @@ export const attemptCount = Effect.fn("Db.attemptCount")(function* (turnId: stri
++interface SnapshotRow {
++  readonly turn_id: string;
++  readonly through_seq: number;
++  readonly text: string;
++}
++
++export const snapshot = Effect.fn("Db.snapshot")(function* (turnId: string) {
++  const sql = yield* SqlClient.SqlClient;
++  const rows = yield* sql<SnapshotRow>`
++    SELECT turn_id, through_seq, text FROM turn_snapshots WHERE turn_id = ${turnId}
++  `;
++  return rows[0] ?? null;
++});
++
++// Retention expiry: move committed chunks at or below `throughSeq` into one
++// snapshot row and delete them. Delivery that ignores the snapshot loses text.
++export const compact = Effect.fn("Db.compact")(function* (turnId: string, throughSeq: number) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      const turns = yield* sql<{ id: string }>`
++        SELECT id FROM turns WHERE id = ${turnId} FOR UPDATE
++      `;
++      if (!turns[0]) return { kind: "not_found" } as const;
++      const prior = yield* snapshot(turnId);
++      const max = yield* sql<{ n: number }>`
++        SELECT coalesce(max(seq), 0)::int AS n FROM chunks WHERE turn_id = ${turnId}
++      `;
++      const highest = max[0]?.n ?? 0;
++      const floor = prior?.through_seq ?? 0;
++      if (throughSeq <= floor || throughSeq > highest)
++        return { kind: "invalid", throughSeq, floor, highest } as const;
++      const rows = yield* sql<{ text: string }>`
++        SELECT text FROM chunks WHERE turn_id = ${turnId} AND seq > ${floor} AND seq <= ${throughSeq}
++        ORDER BY seq
++      `;
++      const text = `${prior?.text ?? ""}${rows.map((row) => row.text).join("")}`;
++      yield* sql`INSERT INTO turn_snapshots (turn_id, through_seq, text)
++        VALUES (${turnId}, ${throughSeq}, ${text})
++        ON CONFLICT (turn_id) DO UPDATE
++          SET through_seq = EXCLUDED.through_seq, text = EXCLUDED.text, created_at = now()`;
++      const deleted = yield* sql<{ seq: number }>`
++        DELETE FROM chunks WHERE turn_id = ${turnId} AND seq <= ${throughSeq} RETURNING seq
++      `;
++      return { kind: "expired", throughSeq, deleted: deleted.length, text } as const;
++    }),
++  );
++});
++
+@@ -453,0 +551 @@ export const turnText = Effect.fn("Db.turnText")(function* (turnId: string) {
++  const stored = yield* snapshot(turnId);
+@@ -457 +555 @@ export const turnText = Effect.fn("Db.turnText")(function* (turnId: string) {
+-  return rows.map((row) => row.text).join("");
++  return `${stored?.text ?? ""}${rows.map((row) => row.text).join("")}`;
+@@ -463 +561 @@ export const history = Effect.fn("Db.history")(function* () {
+-    SELECT id, message_id, status, owner_id, supersedes, chunk_delay_ms, created_at::text AS created_at
++    SELECT id, message_id, status, owner_id, supersedes, chunk_delay_ms, fail_after, created_at::text AS created_at
+@@ -473,0 +572,3 @@ export const history = Effect.fn("Db.history")(function* () {
++  const snapshots = yield* sql<SnapshotRow>`
++    SELECT turn_id, through_seq, text FROM turn_snapshots
++  `;
+@@ -475,0 +577 @@ export const history = Effect.fn("Db.history")(function* () {
++    const ownSnapshot = snapshots.find((row) => row.turn_id === turn.id);
+@@ -483 +585,2 @@ export const history = Effect.fn("Db.history")(function* () {
+-      text: ownChunks.map((chunk) => chunk.text).join(""),
++      snapshotThrough: ownSnapshot?.through_seq ?? null,
++      text: `${ownSnapshot?.text ?? ""}${ownChunks.map((chunk) => chunk.text).join("")}`,
+@@ -509,0 +613 @@ export const stats = Effect.fn("Db.stats")(function* (processId: string, owner:
++  const snapshots = yield* sql<{ n: number }>`SELECT count(*)::int AS n FROM turn_snapshots`;
+@@ -526,0 +631 @@ export const stats = Effect.fn("Db.stats")(function* (processId: string, owner:
++      snapshots: snapshots[0]?.n ?? 0,
+diff --git a/spikes/12-turn-ownership/domain.ts b/spikes/12-turn-ownership/domain.ts
+index 77f3291..2116cd0 100644
+--- a/spikes/12-turn-ownership/domain.ts
++++ b/spikes/12-turn-ownership/domain.ts
+@@ -63,0 +64,5 @@ export type DeliveryEvent =
++  | {
++      readonly type: "snapshot";
++      readonly throughSeq: number;
++      readonly text: string;
++    }
+@@ -75,0 +81,2 @@ export interface MessageInput {
++  // Fault injection only: fail the scripted provider after this many chunks.
++  readonly failAfter?: number;
+@@ -84,0 +92 @@ export const MessageInputSchema = Schema.Struct({
++  failAfter: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3 }))),
+@@ -92,0 +101,2 @@ export const AppendInputSchema = Schema.Struct({
++  // Fault injection only: mark this chunk as the provider's last one.
++  final: Schema.optional(Schema.Boolean),
+@@ -102,0 +113 @@ export interface TurnView {
++  readonly snapshotThrough: number | null;
+@@ -132,0 +144 @@ export interface Stats {
++    readonly snapshots: number;
+diff --git a/spikes/12-turn-ownership/failures.ts b/spikes/12-turn-ownership/failures.ts
+new file mode 100644
+index 0000000..c47b36d
+--- /dev/null
++++ b/spikes/12-turn-ownership/failures.ts
+@@ -0,0 +1,586 @@
++// Deterministic failure injection for the ownership fixture. Each case records
++// SQL rows, visible SSE text, provider log starts/statuses and the terminal turn
++// state, then asserts the expected recovery. A failed case is reported and the
++// run continues, so one baseline run shows every failure.
++import assert from "node:assert/strict";
++import {
++  accept,
++  call,
++  chunk,
++  collect,
++  compose,
++  db,
++  dbCount,
++  eventsFor,
++  full,
++  health,
++  sleep,
++  startServer,
++  stopServer,
++  stream,
++  turnFor,
++  until,
++  type ServerHandle,
++} from "./harness.ts";
++
++export interface FailureContext {
++  readonly dbPort: number;
++  readonly runDir: string;
++  readonly servers: ServerHandle[];
++  readonly live: () => ServerHandle;
++  readonly setLive: (handle: ServerHandle) => void;
++}
++
++export interface FailureCheck {
++  readonly name: string;
++  readonly detail: string;
++  readonly passed: boolean;
++}
++
++export interface FailureRun {
++  readonly checks: FailureCheck[];
++  readonly observed: Record<string, unknown>;
++}
++
++const waitForTerminal = (handle: ServerHandle, messageId: string, timeoutMs = 8000) =>
++  until(
++    `terminal state for ${messageId}`,
++    async () => {
++      const turn = await turnFor(handle, messageId);
++      return turn && turn.status !== "running" ? turn : undefined;
++    },
++    timeoutMs,
++  );
++
++const readEvents = async (handle: ServerHandle, turnId: string, cursor: number) => {
++  const events = [];
++  for await (const event of stream(handle, turnId, cursor)) {
++    events.push(event);
++    if (event.event === "status" || event.event === "missing") break;
++  }
++  return events;
++};
++
++export async function runFailureCases(context: FailureContext): Promise<FailureRun> {
++  const checks: FailureCheck[] = [];
++  const observed: Record<string, unknown> = {};
++
++  const record = async (name: string, run: () => Promise<string>) => {
++    try {
++      const detail = await run();
++      checks.push({ name, detail, passed: true });
++      console.log(`ok - ${name}: ${detail}`);
++    } catch (error) {
++      const detail = error instanceof Error ? error.message : String(error);
++      checks.push({ name, detail, passed: false });
++      console.error(`not ok - ${name}: ${detail}`);
++    }
++  };
++
++  // The takeover case leaves `live` as the fenced old owner. Pick whichever
++  // server currently holds the lease, then stop every other live server so a
++  // database outage has exactly one contender for the lease.
++  let owner = context.live();
++  if (!(await health(owner).catch(() => undefined))?.owner) {
++    for (const handle of context.servers) {
++      if (handle.dead) continue;
++      const state = await health(handle).catch(() => undefined);
++      if (state?.owner) {
++        owner = handle;
++        context.setLive(handle);
++        break;
++      }
++    }
++  }
++  for (const handle of context.servers) {
++    if (handle !== owner && !handle.dead) await stopServer(handle);
++  }
++  if (!(await health(owner).catch(() => undefined))?.owner) {
++    const fresh = await startServer("failures", context.dbPort);
++    context.servers.push(fresh);
++    context.setLive(fresh);
++    await until("failures server becomes owner", async () => (await health(fresh)).owner, 8000);
++  }
++
++  // 1. The scripted provider fails after two committed chunks.
++  await record("provider fails after partial", async () => {
++    const live = context.live();
++    const messageId = `provider-fail-${crypto.randomUUID()}`;
++    const accepted = await accept(live, {
++      messageId,
++      conversationId: "provider-fail",
++      text: "provider fail",
++      chunkDelayMs: 150,
++      failAfter: 2,
++    });
++    assert.equal(accepted.status, 200);
++    const events = await collect(live, accepted.body.turnId);
++    const deltas = events.filter((event) => event.event === "delta");
++    const status = events.find((event) => event.event === "status");
++    const partial = `${chunk(1, 1)}${chunk(1, 2)}`;
++    const turn = await waitForTerminal(live, messageId);
++    const startsBeforeRetry = eventsFor(live.events, turn.turnId, "start").length;
++    const producedBeforeRetry = eventsFor(live.events, turn.turnId, "produced").length;
++    const providerFailure: Record<string, unknown> = {
++      deliveredDeltaSeqs: deltas.map((event) => event.data.seq),
++      statusEvent: status?.data.status ?? null,
++      statusText: status?.data.text ?? null,
++      turnStatus: turn.status,
++      turnText: turn.text,
++      attempts: turn.attempts.map((attempt) => attempt.status),
++      startsBeforeRetry,
++      producedBeforeRetry,
++    };
++    observed.providerFailure = providerFailure;
++    assert.deepEqual(
++      deltas.map((event) => event.data.seq),
++      [1, 2],
++    );
++    assert.equal(status?.data.status, "failed");
++    assert.equal(status?.data.text, partial);
++    assert.equal(turn.status, "failed");
++    assert.equal(turn.text, partial);
++    assert.equal(turn.chunks.length, 2);
++    assert.equal(turn.attempts.length, 1);
++    assert.equal(turn.attempts[0]!.status, "failed");
++    assert.equal(startsBeforeRetry, 1);
++    assert.equal(producedBeforeRetry, 2);
++    assert.equal(dbCount(`select count(*) from attempts where turn_id = '${turn.turnId}'`), 1);
++    assert.equal(dbCount(`select count(*) from chunks where turn_id = '${turn.turnId}'`), 2);
++    await sleep(600);
++    const still = await turnFor(live, messageId);
++    assert.equal(still?.status, "failed");
++    assert.equal(still?.attempts.length, 1);
++    assert.equal(eventsFor(live.events, turn.turnId, "start").length, 1);
++    const retry = await call<{ attemptId: string; attemptNumber: number }>(
++      live,
++      "POST",
++      `/api/turns/${turn.turnId}/retry`,
++    );
++    assert.equal(retry.status, 200);
++    assert.equal(retry.body.attemptNumber, 2);
++    const retryEvents = await collect(live, turn.turnId);
++    const retryStatus = retryEvents.find((event) => event.event === "status");
++    const after = await waitForTerminal(live, messageId);
++    assert.equal(retryStatus?.data.status, "completed");
++    assert.equal(retryStatus?.data.text, `${partial}${full(2)}`);
++    assert.equal(after.status, "completed");
++    assert.equal(after.text, `${partial}${full(2)}`);
++    assert.deepEqual(
++      after.attempts.map((attempt) => attempt.status),
++      ["failed", "completed"],
++    );
++    assert.equal(eventsFor(live.events, turn.turnId, "start").length, 2);
++    assert.equal(dbCount(`select count(*) from attempts where turn_id = '${turn.turnId}'`), 2);
++    providerFailure.retry = {
++      attemptNumber: retry.body.attemptNumber,
++      status: after.status,
++      text: after.text,
++      starts: eventsFor(live.events, turn.turnId, "start").length,
++    };
++    return `failed after 2 chunks, explicit retry completed, 2 attempts and 2 starts`;
++  });
++
++  // 2. The client accepted the message but lost the response, then retried the
++  // same key; a changed payload must not be accepted under that key.
++  await record("lost receipt after acceptance", async () => {
++    const live = context.live();
++    const messageId = `lost-receipt-${crypto.randomUUID()}`;
++    const input = {
++      messageId,
++      conversationId: "lost-receipt",
++      text: "lost receipt",
++      chunkDelayMs: 700,
++    };
++    const response = await fetch(`${live.url}/api/messages`, {
++      method: "POST",
++      headers: { "content-type": "application/json" },
++      body: JSON.stringify(input),
++    });
++    assert.equal(response.status, 200);
++    await response.body?.cancel();
++    const acceptedTurn = await until("accepted turn visible", async () => turnFor(live, messageId));
++    const attemptId = acceptedTurn.attempts[0]!.attemptId;
++    assert.equal(eventsFor(live.events, acceptedTurn.turnId, "start").length, 1);
++    const retry = await accept(live, input);
++    assert.equal(retry.status, 200);
++    assert.equal(retry.body.reused, true);
++    assert.equal(retry.body.turnId, acceptedTurn.turnId);
++    assert.equal(retry.body.attemptId, attemptId);
++    const changed = await accept(live, { ...input, text: "changed payload" });
++    const changedConversation = await accept(live, {
++      ...input,
++      conversationId: "other-conversation",
++    });
++    observed.lostReceipt = {
++      samePayloadStatus: retry.status,
++      reused: retry.body.reused,
++      changedPayloadStatus: changed.status,
++      changedConversationStatus: changedConversation.status,
++      messageText: db(`select text from messages where id = '${messageId}'`),
++      starts: eventsFor(live.events, acceptedTurn.turnId, "start").length,
++      attempts: dbCount(`select count(*) from attempts where turn_id = '${acceptedTurn.turnId}'`),
++    };
++    assert.equal(changed.status, 409);
++    assert.equal(changedConversation.status, 409);
++    assert.equal(db(`select text || '|' from messages where id = '${messageId}'`), "lost receipt|");
++    assert.equal(eventsFor(live.events, acceptedTurn.turnId, "start").length, 1);
++    assert.equal(
++      dbCount(`select count(*) from attempts where turn_id = '${acceptedTurn.turnId}'`),
++      1,
++    );
++    await waitForTerminal(live, messageId);
++    return `same key reused once, changed payload ${changed.status}, one start`;
++  });
++
++  // 3. Stop wins when it commits before the final chunk.
++  await record("Stop before final commit keeps partial", async () => {
++    const live = context.live();
++    const messageId = `stop-before-final-${crypto.randomUUID()}`;
++    const accepted = await accept(live, {
++      messageId,
++      conversationId: "stop-before-final",
++      text: "stop before final",
++      chunkDelayMs: 600,
++    });
++    await collect(live, accepted.body.turnId, { stopAfterDeltas: 1 });
++    const stop = await call<{ stopped: boolean; status: string }>(
++      live,
++      "POST",
++      `/api/turns/${accepted.body.turnId}/stop`,
++    );
++    const late = await call<{ outcome: string }>(live, "POST", "/api/debug/append", {
++      turnId: accepted.body.turnId,
++      attemptId: accepted.body.attemptId,
++      seq: 2,
++      text: chunk(1, 2),
++    });
++    await sleep(800);
++    const turn = await waitForTerminal(live, messageId);
++    observed.stopBeforeFinal = {
++      stopStatus: stop.body.status,
++      stopped: stop.body.stopped,
++      lateWrite: late.body.outcome,
++      status: turn.status,
++      text: turn.text,
++      chunks: turn.chunks.length,
++      attempt: turn.attempts[0]!.status,
++    };
++    assert.equal(stop.body.stopped, true);
++    assert.equal(stop.body.status, "stopped");
++    assert.equal(late.body.outcome, "turn_not_running");
++    assert.equal(turn.status, "stopped");
++    assert.equal(turn.text, chunk(1, 1));
++    assert.equal(turn.chunks.length, 1);
++    assert.equal(turn.attempts[0]!.status, "stopped");
++    return `stopped with 1 chunk, late write ${late.body.outcome}`;
++  });
++
++  // 4. Completion wins when the final chunk commits before Stop. The debug
++  // append with final=true stands in for the worker's last commit, and the
++  // worker's own duplicate appends and finalizer run afterwards.
++  await record("final commit before Stop wins", async () => {
++    const live = context.live();
++    const messageId = `final-before-stop-${crypto.randomUUID()}`;
++    const accepted = await accept(live, {
++      messageId,
++      conversationId: "final-before-stop",
++      text: "final before stop",
++      chunkDelayMs: 1500,
++    });
++    assert.equal(accepted.status, 200);
++    const first = await until("first chunk for the race", async () => {
++      const turn = await turnFor(live, messageId);
++      return turn && turn.chunks.length >= 1 ? turn : undefined;
++    });
++    const attemptId = first.attempts[0]!.attemptId;
++    const append = (seq: number, text: string, final = false) =>
++      call<{ outcome: string }>(live, "POST", "/api/debug/append", {
++        turnId: first.turnId,
++        attemptId,
++        seq,
++        text,
++        final,
++      });
++    const second = await append(2, chunk(1, 2));
++    const third = await append(3, chunk(1, 3), true);
++    assert.equal(second.body.outcome, "committed");
++    assert.equal(third.body.outcome, "committed");
++    const stop = await call<{ stopped: boolean; status: string }>(
++      live,
++      "POST",
++      `/api/turns/${first.turnId}/stop`,
++    );
++    const turn = await waitForTerminal(live, messageId, 8000);
++    const replay = await readEvents(live, first.turnId, 0);
++    const replayStatus = replay.find((event) => event.event === "status");
++    observed.finalCommitBeforeStop = {
++      stopStatus: stop.body.status,
++      stopped: stop.body.stopped,
++      status: turn.status,
++      text: turn.text,
++      chunks: turn.chunks.length,
++      attempt: turn.attempts[0]!.status,
++      starts: eventsFor(live.events, turn.turnId, "start").length,
++      sseDeltaSeqs: replay
++        .filter((event) => event.event === "delta")
++        .map((event) => event.data.seq),
++      sseStatusText: replayStatus?.data.text ?? null,
++    };
++    assert.equal(stop.body.stopped, false);
++    assert.equal(stop.body.status, "completed");
++    assert.equal(turn.status, "completed");
++    assert.equal(turn.text, full(1));
++    assert.equal(turn.chunks.length, 3);
++    assert.equal(turn.attempts[0]!.status, "completed");
++    assert.equal(eventsFor(live.events, turn.turnId, "start").length, 1);
++    assert.deepEqual(
++      replay.filter((event) => event.event === "delta").map((event) => event.data.seq),
++      [1, 2, 3],
++    );
++    assert.equal(replayStatus?.data.status, "completed");
++    assert.equal(replayStatus?.data.text, full(1));
++    return `Stop reported ${stop.body.status}, turn ${turn.status} with ${turn.chunks.length} chunks`;
++  });
++
++  // 5. A Stop is a local interrupt. The response must not claim that the
++  // provider stopped, and the provider log must contain no acknowledgement.
++  await record("Stop acknowledges only a local interrupt", async () => {
++    const live = context.live();
++    const messageId = `local-stop-${crypto.randomUUID()}`;
++    const accepted = await accept(live, {
++      messageId,
++      conversationId: "local-stop",
++      text: "local stop",
++      chunkDelayMs: 800,
++    });
++    await collect(live, accepted.body.turnId, { stopAfterDeltas: 1 });
++    const requestedAt = new Date().toISOString();
++    const stop = await call<{ stopped: boolean; status: string; providerCancelled?: boolean }>(
++      live,
++      "POST",
++      `/api/turns/${accepted.body.turnId}/stop`,
++    );
++    const turn = await waitForTerminal(live, messageId);
++    const produced = eventsFor(live.events, turn.turnId, "produced");
++    const producedAfterStop = produced.filter(
++      (event) => event.at !== undefined && Date.parse(event.at) > Date.parse(requestedAt),
++    );
++    const cancelled = eventsFor(live.events, turn.turnId, "cancelled");
++    const acknowledged = eventsFor(live.events, turn.turnId, "provider_ack");
++    observed.localStop = {
++      stopStatus: stop.body.status,
++      providerCancelled: stop.body.providerCancelled ?? null,
++      turnStatus: turn.status,
++      text: turn.text,
++      produced: produced.length,
++      committed: turn.chunks.length,
++      producedAfterStop: producedAfterStop.length,
++      cancelledEvents: cancelled.length,
++      acknowledgedEvents: acknowledged.length,
++    };
++    assert.equal(stop.body.stopped, true);
++    assert.equal(stop.body.providerCancelled, false);
++    assert.equal(turn.status, "stopped");
++    assert.equal(turn.text, chunk(1, 1));
++    assert.ok(
++      produced.length > turn.chunks.length,
++      `expected an uncommitted produced chunk, produced ${produced.length}, committed ${turn.chunks.length}`,
++    );
++    assert.equal(cancelled.length, 0);
++    assert.equal(acknowledged.length, 0);
++    return `providerCancelled ${stop.body.providerCancelled}, ${produced.length} produced, ${turn.chunks.length} committed, no acknowledgement`;
++  });
++
++  // 6. The cursor predates the retained log; the snapshot restores the text.
++  await record("expired cursor recovers from snapshot", async () => {
++    const live = context.live();
++    const messageId = `retention-${crypto.randomUUID()}`;
++    const accepted = await accept(live, {
++      messageId,
++      conversationId: "retention",
++      text: "retention",
++      chunkDelayMs: 900,
++    });
++    assert.equal(accepted.status, 200);
++    const before = await until("two chunks before expiry", async () => {
++      const turn = await turnFor(live, messageId);
++      return turn && turn.chunks.length >= 2 ? turn : undefined;
++    });
++    assert.equal(before.text, `${chunk(1, 1)}${chunk(1, 2)}`);
++    const expired = await call<{ kind: string; throughSeq: number; deleted: number; text: string }>(
++      live,
++      "POST",
++      "/api/debug/retention/expire",
++      { turnId: before.turnId, throughSeq: 2 },
++    );
++    assert.equal(expired.status, 200);
++    assert.equal(expired.body.kind, "expired");
++    assert.equal(expired.body.throughSeq, 2);
++    assert.equal(expired.body.deleted, 2);
++    assert.equal(expired.body.text, `${chunk(1, 1)}${chunk(1, 2)}`);
++    assert.equal(dbCount(`select count(*) from chunks where turn_id = '${before.turnId}'`), 0);
++    assert.equal(
++      db(`select text || '|' from turn_snapshots where turn_id = '${before.turnId}'`),
++      `${chunk(1, 1)}${chunk(1, 2)}|`,
++    );
++    const events = await readEvents(live, before.turnId, 1);
++    const snapshot = events.find((event) => event.event === "snapshot");
++    const deltas = events.filter((event) => event.event === "delta");
++    const status = events.find((event) => event.event === "status");
++    const turn = await waitForTerminal(live, messageId);
++    const retention: Record<string, unknown> = {
++      snapshot: snapshot?.data ?? null,
++      deltaSeqs: deltas.map((event) => event.data.seq),
++      statusEvent: status?.data.status ?? null,
++      statusText: status?.data.text ?? null,
++      snapshotRow: db(`select text from turn_snapshots where turn_id = '${before.turnId}'`),
++      chunksAfterExpiry: dbCount(`select count(*) from chunks where turn_id = '${before.turnId}'`),
++      turnText: turn.text,
++      snapshotThrough: turn.snapshotThrough,
++      retainedChunkSeqs: turn.chunks.map((item) => item.seq),
++    };
++    observed.retention = retention;
++    assert.ok(snapshot, "expected a snapshot event after the cursor expired");
++    assert.equal(snapshot.data.text, `${chunk(1, 1)}${chunk(1, 2)}`);
++    assert.equal(snapshot.data.throughSeq, 2);
++    assert.deepEqual(
++      deltas.map((event) => event.data.seq),
++      [3],
++    );
++    assert.equal(status?.data.status, "completed");
++    assert.equal(status?.data.text, full(1));
++    assert.equal(turn.text, full(1));
++    assert.equal(turn.snapshotThrough, 2);
++    assert.deepEqual(
++      turn.chunks.map((item) => item.seq),
++      [3],
++    );
++    const tail = await readEvents(live, before.turnId, 3);
++    retention.retainedCursor = {
++      snapshot: tail.find((event) => event.event === "snapshot")?.data ?? null,
++      statusText: tail.find((event) => event.event === "status")?.data.text ?? null,
++    };
++    assert.equal(
++      tail.find((event) => event.event === "snapshot"),
++      undefined,
++    );
++    assert.equal(tail.find((event) => event.event === "status")?.data.text, full(1));
++    const boundary = await readEvents(live, before.turnId, 2);
++    retention.boundaryCursor = {
++      snapshot: boundary.find((event) => event.event === "snapshot")?.data ?? null,
++      deltaSeqs: boundary.filter((event) => event.event === "delta").map((event) => event.data.seq),
++      statusText: boundary.find((event) => event.event === "status")?.data.text ?? null,
++    };
++    assert.equal(
++      boundary.find((event) => event.event === "snapshot"),
++      undefined,
++    );
++    assert.deepEqual(
++      boundary.filter((event) => event.event === "delta").map((event) => event.data.seq),
++      [3],
++    );
++    return `snapshot restored 2 chunks from cursor 1, delta 3, completed text intact`;
++  });
++
++  // 7. The database disappears during a chunk write and comes back. This is the
++  // only case that touches the compose database, and it targets this run's
++  // randomly named project.
++  await record("database interruption during chunk write", async () => {
++    const live = context.live();
++    const messageId = `db-interrupt-${crypto.randomUUID()}`;
++    const accepted = await accept(live, {
++      messageId,
++      conversationId: "db-interrupt",
++      text: "db interrupt",
++      chunkDelayMs: 700,
++    });
++    assert.equal(accepted.status, 200);
++    const first = await until("first chunk before database stop", async () => {
++      const turn = await turnFor(live, messageId);
++      return turn && turn.chunks.length >= 1 ? turn : undefined;
++    });
++    const visible = first.text;
++    assert.equal(visible, chunk(1, 1));
++    compose("stop", "db");
++    const stoppedAt = Date.now();
++    await sleep(1500);
++    compose("start", "db");
++    await until(
++      "database accepts queries after restore",
++      async () => {
++        try {
++          return db("select 1") === "1";
++        } catch {
++          return false;
++        }
++      },
++      15000,
++    );
++    const restoredAt = Date.now();
++    await until("owner after database restore", async () => (await health(live)).owner, 10000);
++    let terminal: Awaited<ReturnType<typeof waitForTerminal>> | undefined;
++    try {
++      terminal = await waitForTerminal(live, messageId, 12000);
++    } catch {
++      // The baseline leaves the turn running; record it and clean up below.
++    }
++    const after = await turnFor(live, messageId);
++    const dbInterrupt: Record<string, unknown> = {
++      databaseDownMs: restoredAt - stoppedAt,
++      statusAfterRestore: after?.status ?? null,
++      textAfterRestore: after?.text ?? null,
++      chunksAfterRestore: after?.chunks.length ?? null,
++      attemptsAfterRestore: after?.attempts.map((attempt) => attempt.status) ?? null,
++      starts: after ? eventsFor(live.events, after.turnId, "start").length : null,
++    };
++    observed.dbInterrupt = dbInterrupt;
++    try {
++      assert.ok(terminal, "turn did not reach a terminal state after the database returned");
++      assert.equal(terminal.status, "failed");
++      assert.equal(terminal.text, visible);
++      assert.equal(terminal.chunks.length, 1);
++      assert.equal(terminal.attempts.length, 1);
++      assert.equal(terminal.attempts[0]!.status, "failed");
++      assert.equal(eventsFor(live.events, terminal.turnId, "start").length, 1);
++      await sleep(500);
++      const still = await turnFor(live, messageId);
++      assert.equal(still?.status, "failed");
++      assert.equal(still?.attempts.length, 1);
++      const events = await collect(live, terminal.turnId, { cursor: 1 });
++      const status = events.find((event) => event.event === "status");
++      assert.equal(status?.data.status, "failed");
++      assert.equal(status?.data.text, visible);
++      const retry = await call<{ attemptId: string; attemptNumber: number }>(
++        live,
++        "POST",
++        `/api/turns/${terminal.turnId}/retry`,
++      );
++      assert.equal(retry.status, 200);
++      assert.equal(retry.body.attemptNumber, 2);
++      await collect(live, terminal.turnId);
++      const completed = await waitForTerminal(live, messageId);
++      assert.equal(completed.status, "completed");
++      assert.equal(completed.text, `${visible}${full(2)}`);
++      assert.deepEqual(
++        completed.attempts.map((attempt) => attempt.status),
++        ["failed", "completed"],
++      );
++      assert.equal(eventsFor(live.events, terminal.turnId, "start").length, 2);
++      dbInterrupt.retry = {
++        attemptNumber: retry.body.attemptNumber,
++        status: completed.status,
++        text: completed.text,
++        starts: eventsFor(live.events, terminal.turnId, "start").length,
++      };
++      return `failed with 1 chunk after ${restoredAt - stoppedAt} ms down, explicit retry completed`;
++    } finally {
++      const current = await turnFor(live, messageId);
++      if (current?.status === "running") {
++        await call(live, "POST", `/api/turns/${current.turnId}/stop`).catch(() => undefined);
++      }
++    }
++  });
++
++  return { checks, observed };
++}
+diff --git a/spikes/12-turn-ownership/harness.ts b/spikes/12-turn-ownership/harness.ts
+new file mode 100644
+index 0000000..3da56a8
+--- /dev/null
++++ b/spikes/12-turn-ownership/harness.ts
+@@ -0,0 +1,329 @@
++// Shared process, database and delivery helpers for the ownership scenarios.
++// Everything here is scoped to one disposable `docker compose` project with a
++// random name, so a failure injection can stop or restart only this database.
++import assert from "node:assert/strict";
++import { execFileSync, spawn, type ChildProcess } from "node:child_process";
++import { once } from "node:events";
++import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { createServer } from "node:net";
++import { resolve } from "node:path";
++
++export const here = import.meta.dirname;
++export const root = resolve(here, "../..");
++export const project = `smartex-spike12-${crypto.randomUUID()}`;
++export const runDir = resolve(root, ".test-results", project);
++mkdirSync(runDir, { recursive: true });
++
++// A fixed, free host port keeps the database reachable on the same address
++// after a stop/start. Compose otherwise assigns a new random port on restart.
++const databasePort = await new Promise<number>((resolvePort, reject) => {
++  const probe = createServer();
++  probe.once("error", reject);
++  probe.listen(0, "127.0.0.1", () => {
++    const address = probe.address();
++    if (!address || typeof address === "string") return reject(new Error("No probe port"));
++    const port = address.port;
++    probe.close(() => resolvePort(port));
++  });
++});
++const overridePath = resolve(runDir, "compose.override.yaml");
++writeFileSync(
++  overridePath,
++  `services:\n  db:\n    ports: !override\n      - "127.0.0.1:${databasePort}:5432"\n`,
++);
++export const databasePortForRun = databasePort;
++
++export const compose = (...args: string[]) =>
++  execFileSync(
++    "docker",
++    [
++      "compose",
++      "--progress",
++      "quiet",
++      "--env-file",
++      "/dev/null",
++      "-p",
++      project,
++      "-f",
++      "infra/compose.yaml",
++      "-f",
++      overridePath,
++      ...args,
++    ],
++    { cwd: root, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
++  ).trim();
++
++export const db = (query: string) =>
++  compose("exec", "-T", "db", "psql", "-U", "smartex", "-d", "smartex", "-tAc", query).trim();
++export const dbCount = (query: string) => Number(db(query));
++
++export const sleep = (ms: number) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
++
++export interface ServerHandle {
++  readonly name: string;
++  readonly child: ChildProcess;
++  readonly url: string;
++  readonly processId: string;
++  readonly ownerId: string;
++  readonly pid: number;
++  readonly owner: boolean;
++  readonly events: string;
++  readonly log: string;
++  dead: boolean;
++}
++
++export function startServer(
++  name: string,
++  dbPort: number,
++  leaseTtlMs = 1200,
++): Promise<ServerHandle> {
++  const events = resolve(runDir, `${name}.events.jsonl`);
++  const log = resolve(runDir, `${name}.log`);
++  const child = spawn(
++    process.execPath,
++    [
++      resolve(here, "server.ts"),
++      "--db-port",
++      String(dbPort),
++      "--events",
++      events,
++      "--lease-ttl",
++      String(leaseTtlMs),
++    ],
++    { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
++  );
++  const out = createWriteStream(log);
++  child.stdout?.pipe(out);
++  child.stderr?.pipe(out);
++  return new Promise((resolveStart, reject) => {
++    let buffer = "";
++    let settled = false;
++    const timer = setTimeout(() => {
++      if (settled) return;
++      settled = true;
++      reject(new Error(`server ${name} did not print READY\n${readFileSync(log, "utf8")}`));
++    }, 20_000);
++    child.stdout?.setEncoding("utf8");
++    child.stdout?.on("data", (chunk: string) => {
++      buffer += chunk;
++      let index = buffer.indexOf("\n");
++      while (index >= 0) {
++        const line = buffer.slice(0, index);
++        buffer = buffer.slice(index + 1);
++        if (line.startsWith("READY ")) {
++          const info = JSON.parse(line.slice(6)) as {
++            url: string;
++            processId: string;
++            ownerId: string;
++            pid: number;
++            owner: boolean;
++          };
++          if (!settled) {
++            settled = true;
++            clearTimeout(timer);
++            resolveStart({ name, child, events, log, dead: false, ...info });
++          }
++        }
++        index = buffer.indexOf("\n");
++      }
++    });
++    child.once("exit", (code, signal) => {
++      if (settled) return;
++      settled = true;
++      clearTimeout(timer);
++      reject(new Error(`server ${name} exited before READY: ${code ?? signal}`));
++    });
++  });
++}
++
++export async function stopServer(handle: ServerHandle) {
++  if (handle.dead) return;
++  handle.dead = true;
++  const exited = once(handle.child, "exit");
++  handle.child.kill("SIGTERM");
++  await Promise.race([exited, sleep(3000)]);
++  if (handle.child.exitCode === null && handle.child.signalCode === null)
++    handle.child.kill("SIGKILL");
++}
++
++export interface Reply<T = unknown> {
++  readonly status: number;
++  readonly body: T;
++}
++
++export async function call<T = unknown>(
++  handle: ServerHandle,
++  method: string,
++  path: string,
++  body?: unknown,
++): Promise<Reply<T>> {
++  const response = await fetch(`${handle.url}${path}`, {
++    method,
++    headers: body === undefined ? undefined : { "content-type": "application/json" },
++    body: body === undefined ? undefined : JSON.stringify(body),
++  });
++  const text = await response.text();
++  return { status: response.status, body: (text ? JSON.parse(text) : null) as T };
++}
++
++export interface TurnView {
++  turnId: string;
++  messageId: string;
++  status: string;
++  text: string;
++  supersedes: string | null;
++  snapshotThrough: number | null;
++  attempts: Array<{ attemptId: string; status: string; processId: string }>;
++  chunks: Array<{ seq: number; attemptId: string; text: string; committedAt: string }>;
++}
++
++export async function turns(handle: ServerHandle) {
++  return (await call<{ turns: TurnView[] }>(handle, "GET", "/api/turns")).body.turns;
++}
++
++export async function turnFor(handle: ServerHandle, messageId: string) {
++  const all = await turns(handle);
++  return all.filter((turn) => turn.messageId === messageId).at(-1);
++}
++
++export async function until<T>(
++  label: string,
++  check: () => Promise<T | undefined | false>,
++  timeoutMs = 8000,
++): Promise<T> {
++  const deadline = Date.now() + timeoutMs;
++  while (Date.now() < deadline) {
++    const value = await check();
++    if (value) return value;
++    await sleep(25);
++  }
++  throw new Error(`Timed out waiting for ${label}`);
++}
++
++export async function health(handle: ServerHandle) {
++  return (await call<{ owner: boolean; leaseOwner: string | null }>(handle, "GET", "/api/health"))
++    .body;
++}
++
++export async function stats(handle: ServerHandle) {
++  return (
++    await call<{
++      counts: {
++        inferenceStarts: number;
++        attemptsByStatus: Record<string, number>;
++        guardEvents: Record<string, number>;
++      };
++    }>(handle, "GET", "/api/stats")
++  ).body;
++}
++
++export const chunk = (attempt: number, index: 1 | 2 | 3) =>
++  `attempt ${attempt} chunk ${index}.${index < 3 ? " " : ""}`;
++export const full = (attempt: number) =>
++  [1, 2, 3].map((index) => chunk(attempt, index as 1 | 2 | 3)).join("");
++
++export interface SseEvent {
++  readonly event: string;
++  readonly data: Record<string, unknown>;
++}
++
++export async function* stream(
++  handle: ServerHandle,
++  turnId: string,
++  cursor = 0,
++): AsyncGenerator<SseEvent> {
++  const controller = new AbortController();
++  const response = await fetch(`${handle.url}/api/turns/${turnId}/events?cursor=${cursor}`, {
++    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
++  });
++  assert.equal(response.status, 200, "SSE status");
++  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
++  let buffer = "";
++  try {
++    while (true) {
++      const { value, done } = await reader.read();
++      if (done) return;
++      buffer += value;
++      let index = buffer.indexOf("\n\n");
++      while (index >= 0) {
++        const frame = buffer.slice(0, index);
++        buffer = buffer.slice(index + 2);
++        let event = "message";
++        let data = "";
++        for (const line of frame.split("\n")) {
++          if (line.startsWith("event: ")) event = line.slice(7);
++          else if (line.startsWith("data: ")) data += line.slice(6);
++        }
++        if (data) yield { event, data: JSON.parse(data) as Record<string, unknown> };
++        index = buffer.indexOf("\n\n");
++      }
++    }
++  } finally {
++    controller.abort();
++    try {
++      reader.releaseLock();
++    } catch {
++      // The abort already released the reader.
++    }
++  }
++}
++
++export async function collect(
++  handle: ServerHandle,
++  turnId: string,
++  options: {
++    cursor?: number;
++    stopAfterDeltas?: number;
++    onDelta?: (event: SseEvent, index: number) => Promise<void>;
++  } = {},
++) {
++  const events: SseEvent[] = [];
++  let deltas = 0;
++  for await (const event of stream(handle, turnId, options.cursor ?? 0)) {
++    events.push(event);
++    if (event.event === "delta") {
++      deltas += 1;
++      await options.onDelta?.(event, deltas);
++      if (options.stopAfterDeltas !== undefined && deltas >= options.stopAfterDeltas) break;
++    }
++    if (event.event === "status" || event.event === "missing") break;
++  }
++  return events;
++}
++
++export const eventsFor = (path: string, turnId: string, kind: string) => {
++  try {
++    return readFileSync(path, "utf8")
++      .split("\n")
++      .filter(Boolean)
++      .map(
++        (line) =>
++          JSON.parse(line) as {
++            kind: string;
++            turnId: string;
++            seq?: number;
++            text?: string;
++            at?: string;
++          },
++      )
++      .filter((event) => event.kind === kind && event.turnId === turnId);
++  } catch {
++    return [];
++  }
++};
++
++export interface AcceptInput {
++  messageId: string;
++  conversationId: string;
++  text: string;
++  chunkDelayMs: number;
++  failAfter?: number;
++}
++
++export const accept = (handle: ServerHandle, input: AcceptInput) =>
++  call<{ turnId: string; attemptId: string; status: string; reused: boolean }>(
++    handle,
++    "POST",
++    "/api/messages",
++    input,
++  );
+diff --git a/spikes/12-turn-ownership/ownership.ts b/spikes/12-turn-ownership/ownership.ts
+index 41f798a..3ca4d96 100644
+--- a/spikes/12-turn-ownership/ownership.ts
++++ b/spikes/12-turn-ownership/ownership.ts
+@@ -5 +5 @@
+-import { Cause, Context, Effect, Fiber, Layer, Ref, Scope, Stream } from "effect";
++import { Cause, Context, Effect, Exit, Fiber, Layer, Ref, Scope, Stream } from "effect";
+@@ -30,0 +31 @@ export interface DeliveryRead {
++  readonly snapshot?: { throughSeq: number; text: string };
+@@ -36,0 +38 @@ type AcceptResult =
++  | { readonly kind: "conflict" }
+@@ -76,0 +79 @@ export class Ownership extends Context.Service<
++      final?: boolean;
+@@ -78,0 +82,19 @@ export class Ownership extends Context.Service<
++    expireRetention(
++      turnId: string,
++      throughSeq: number,
++    ): Effect.Effect<
++      | { readonly kind: "not_found" }
++      | {
++          readonly kind: "invalid";
++          readonly throughSeq: number;
++          readonly floor: number;
++          readonly highest: number;
++        }
++      | {
++          readonly kind: "expired";
++          readonly throughSeq: number;
++          readonly deleted: number;
++          readonly text: string;
++        },
++      Db.SqlError
++    >;
+@@ -110,0 +133,31 @@ export class Ownership extends Context.Service<
++        const finalizeFailure = (
++          input: { turnId: string; attemptId: string },
++          status: "failed" | "interrupted",
++          remaining = 80,
++        ): Effect.Effect<void> =>
++          Effect.exit(
++            run(Db.finishAttempt(input.turnId, input.attemptId, status, config.ownerId)),
++          ).pipe(
++            Effect.flatMap((exit) => {
++              if (Exit.isSuccess(exit) && exit.value !== "not_owner") return Effect.void;
++              if (remaining <= 1)
++                return Effect.logError("attempt finalization gave up", {
++                  turnId: input.turnId,
++                  status,
++                  cause: Exit.isFailure(exit) ? exit.cause : exit.value,
++                });
++              if (remaining % 8 === 0)
++                return Effect.logWarning("attempt finalization retry", {
++                  turnId: input.turnId,
++                  status,
++                  remaining,
++                }).pipe(
++                  Effect.andThen(Effect.sleep(250)),
++                  Effect.andThen(finalizeFailure(input, status, remaining - 1)),
++                );
++              return Effect.sleep(250).pipe(
++                Effect.andThen(finalizeFailure(input, status, remaining - 1)),
++              );
++            }),
++          );
++
+@@ -116,0 +170 @@ export class Ownership extends Context.Service<
++          failAfter?: number;
+@@ -126,0 +181 @@ export class Ownership extends Context.Service<
++              failAfter: input.failAfter,
+@@ -128 +183 @@ export class Ownership extends Context.Service<
+-              Stream.runForEach(({ seq, text }) =>
++              Stream.runForEach(({ seq, text, final }) =>
+@@ -136,0 +192 @@ export class Ownership extends Context.Service<
++                      final,
+@@ -152,3 +208 @@ export class Ownership extends Context.Service<
+-                yield* run(
+-                  Db.finishAttempt(input.turnId, input.attemptId, "failed", config.ownerId),
+-                ).pipe(Effect.ignore);
++                yield* finalizeFailure(input, "failed");
+@@ -170,0 +225 @@ export class Ownership extends Context.Service<
++          failAfter?: number;
+@@ -206,0 +262 @@ export class Ownership extends Context.Service<
++              failAfter: result.failAfter,
+@@ -244 +300,6 @@ export class Ownership extends Context.Service<
+-          const chunks = yield* run(Db.chunksAfter(turnId, cursor));
++          const stored = yield* run(Db.snapshot(turnId));
++          const snapshot =
++            stored && cursor < stored.through_seq
++              ? { throughSeq: stored.through_seq, text: stored.text }
++              : undefined;
++          const chunks = yield* run(Db.chunksAfter(turnId, snapshot?.throughSeq ?? cursor));
+@@ -254,0 +316 @@ export class Ownership extends Context.Service<
++            snapshot,
+@@ -268,0 +331 @@ export class Ownership extends Context.Service<
++          expireRetention: (turnId, throughSeq) => run(Db.compact(turnId, throughSeq)),
+diff --git a/spikes/12-turn-ownership/provider.ts b/spikes/12-turn-ownership/provider.ts
+index 88cc3d9..325f87d 100644
+--- a/spikes/12-turn-ownership/provider.ts
++++ b/spikes/12-turn-ownership/provider.ts
+@@ -3 +3,2 @@
+-// what the dead process had generated but not yet committed.
++// what the dead process had generated but not yet committed. `failAfter` is a
++// fault-injection knob: the stream commits that many chunks and then fails.
+@@ -12,0 +14,7 @@ export const chunksFor = (attemptNumber: number) => [
++export class ProviderFailed extends Error {
++  constructor(message: string) {
++    super(message);
++    this.name = "ProviderFailed";
++  }
++}
++
+@@ -20,0 +29 @@ export interface ProviderOptions {
++  readonly failAfter?: number;
+@@ -36 +45,2 @@ export const scripted = (options: ProviderOptions) => {
+-  return Stream.fromIterable(chunksFor(options.attemptNumber)).pipe(
++  const chunks = chunksFor(options.attemptNumber);
++  const produced = Stream.fromIterable(chunks).pipe(
+@@ -40 +50 @@ export const scripted = (options: ProviderOptions) => {
+-        log({ kind: "produced", seq, text });
++        log({ kind: "produced", seq, text, final: index === chunks.length - 1 });
+@@ -42 +52,14 @@ export const scripted = (options: ProviderOptions) => {
+-        return { seq, text };
++        return { seq, text, final: index === chunks.length - 1 };
++      }),
++    ),
++  );
++  if (options.failAfter === undefined) return produced;
++  const failure = new ProviderFailed(
++    `scripted provider failed after ${options.failAfter} of ${chunks.length} chunks`,
++  );
++  return produced.pipe(
++    Stream.take(options.failAfter),
++    Stream.concat(
++      Stream.suspend(() => {
++        log({ kind: "failed", after: options.failAfter });
++        return Stream.fail(failure);
+diff --git a/spikes/12-turn-ownership/scenario.ts b/spikes/12-turn-ownership/scenario.ts
+index 56ea7d8..45ecb2d 100644
+--- a/spikes/12-turn-ownership/scenario.ts
++++ b/spikes/12-turn-ownership/scenario.ts
+@@ -6 +5,0 @@ import assert from "node:assert/strict";
+-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+@@ -8 +7 @@ import { once } from "node:events";
+-import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { writeFileSync } from "node:fs";
+@@ -10,275 +9,28 @@ import { resolve } from "node:path";
+-
+-const here = import.meta.dirname;
+-const root = resolve(here, "../..");
+-const project = `smartex-spike12-${crypto.randomUUID()}`;
+-const runDir = resolve(root, ".test-results", project);
+-mkdirSync(runDir, { recursive: true });
+-
+-const compose = (...args: string[]) =>
+-  execFileSync(
+-    "docker",
+-    [
+-      "compose",
+-      "--progress",
+-      "quiet",
+-      "--env-file",
+-      "/dev/null",
+-      "-p",
+-      project,
+-      "-f",
+-      "infra/compose.yaml",
+-      ...args,
+-    ],
+-    { cwd: root, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
+-  ).trim();
+-
+-const db = (query: string) =>
+-  compose("exec", "-T", "db", "psql", "-U", "smartex", "-d", "smartex", "-tAc", query).trim();
+-const dbCount = (query: string) => Number(db(query));
+-
+-const sleep = (ms: number) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+-
+-interface ServerHandle {
+-  readonly name: string;
+-  readonly child: ChildProcess;
+-  readonly url: string;
+-  readonly processId: string;
+-  readonly ownerId: string;
+-  readonly pid: number;
+-  readonly owner: boolean;
+-  readonly events: string;
+-  readonly log: string;
+-  dead: boolean;
+-}
+-
+-function startServer(name: string, dbPort: number, leaseTtlMs = 1200): Promise<ServerHandle> {
+-  const events = resolve(runDir, `${name}.events.jsonl`);
+-  const log = resolve(runDir, `${name}.log`);
+-  const child = spawn(
+-    process.execPath,
+-    [
+-      resolve(here, "server.ts"),
+-      "--db-port",
+-      String(dbPort),
+-      "--events",
+-      events,
+-      "--lease-ttl",
+-      String(leaseTtlMs),
+-    ],
+-    { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
+-  );
+-  const out = createWriteStream(log);
+-  child.stdout?.pipe(out);
+-  child.stderr?.pipe(out);
+-  return new Promise((resolveStart, reject) => {
+-    let buffer = "";
+-    let settled = false;
+-    const timer = setTimeout(() => {
+-      if (settled) return;
+-      settled = true;
+-      reject(new Error(`server ${name} did not print READY\n${readFileSync(log, "utf8")}`));
+-    }, 20_000);
+-    child.stdout?.setEncoding("utf8");
+-    child.stdout?.on("data", (chunk: string) => {
+-      buffer += chunk;
+-      let index = buffer.indexOf("\n");
+-      while (index >= 0) {
+-        const line = buffer.slice(0, index);
+-        buffer = buffer.slice(index + 1);
+-        if (line.startsWith("READY ")) {
+-          const info = JSON.parse(line.slice(6)) as {
+-            url: string;
+-            processId: string;
+-            ownerId: string;
+-            pid: number;
+-            owner: boolean;
+-          };
+-          if (!settled) {
+-            settled = true;
+-            clearTimeout(timer);
+-            resolveStart({ name, child, events, log, dead: false, ...info });
+-          }
+-        }
+-        index = buffer.indexOf("\n");
+-      }
+-    });
+-    child.once("exit", (code, signal) => {
+-      if (settled) return;
+-      settled = true;
+-      clearTimeout(timer);
+-      reject(new Error(`server ${name} exited before READY: ${code ?? signal}`));
+-    });
+-  });
+-}
+-
+-async function stopServer(handle: ServerHandle) {
+-  if (handle.dead) return;
+-  handle.dead = true;
+-  const exited = once(handle.child, "exit");
+-  handle.child.kill("SIGTERM");
+-  await Promise.race([exited, sleep(3000)]);
+-  if (handle.child.exitCode === null && handle.child.signalCode === null)
+-    handle.child.kill("SIGKILL");
+-}
+-
+-interface Reply<T = unknown> {
+-  readonly status: number;
+-  readonly body: T;
+-}
+-
+-async function call<T = unknown>(
+-  handle: ServerHandle,
+-  method: string,
+-  path: string,
+-  body?: unknown,
+-): Promise<Reply<T>> {
+-  const response = await fetch(`${handle.url}${path}`, {
+-    method,
+-    headers: body === undefined ? undefined : { "content-type": "application/json" },
+-    body: body === undefined ? undefined : JSON.stringify(body),
+-  });
+-  const text = await response.text();
+-  return { status: response.status, body: (text ? JSON.parse(text) : null) as T };
+-}
+-
+-interface TurnView {
+-  turnId: string;
+-  messageId: string;
+-  status: string;
+-  text: string;
+-  supersedes: string | null;
+-  attempts: Array<{ attemptId: string; status: string; processId: string }>;
+-  chunks: Array<{ seq: number; attemptId: string; text: string; committedAt: string }>;
+-}
+-
+-async function turns(handle: ServerHandle) {
+-  return (await call<{ turns: TurnView[] }>(handle, "GET", "/api/turns")).body.turns;
+-}
+-
+-async function turnFor(handle: ServerHandle, messageId: string) {
+-  const all = await turns(handle);
+-  return all.filter((turn) => turn.messageId === messageId).at(-1);
+-}
+-
+-async function until<T>(
+-  label: string,
+-  check: () => Promise<T | undefined | false>,
+-  timeoutMs = 8000,
+-): Promise<T> {
+-  const deadline = Date.now() + timeoutMs;
+-  while (Date.now() < deadline) {
+-    const value = await check();
+-    if (value) return value;
+-    await sleep(25);
+-  }
+-  throw new Error(`Timed out waiting for ${label}`);
+-}
+-
+-async function health(handle: ServerHandle) {
+-  return (await call<{ owner: boolean; leaseOwner: string | null }>(handle, "GET", "/api/health"))
+-    .body;
+-}
+-
+-async function stats(handle: ServerHandle) {
+-  return (
+-    await call<{
+-      counts: {
+-        inferenceStarts: number;
+-        attemptsByStatus: Record<string, number>;
+-        guardEvents: Record<string, number>;
+-      };
+-    }>(handle, "GET", "/api/stats")
+-  ).body;
+-}
+-
+-const chunk = (attempt: number, index: 1 | 2 | 3) =>
+-  `attempt ${attempt} chunk ${index}.${index < 3 ? " " : ""}`;
+-const full = (attempt: number) =>
+-  [1, 2, 3].map((index) => chunk(attempt, index as 1 | 2 | 3)).join("");
+-
+-interface SseEvent {
+-  readonly event: string;
+-  readonly data: Record<string, unknown>;
+-}
+-
+-async function* stream(handle: ServerHandle, turnId: string, cursor = 0): AsyncGenerator<SseEvent> {
+-  const controller = new AbortController();
+-  const response = await fetch(`${handle.url}/api/turns/${turnId}/events?cursor=${cursor}`, {
+-    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+-  });
+-  assert.equal(response.status, 200, "SSE status");
+-  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+-  let buffer = "";
+-  try {
+-    while (true) {
+-      const { value, done } = await reader.read();
+-      if (done) return;
+-      buffer += value;
+-      let index = buffer.indexOf("\n\n");
+-      while (index >= 0) {
+-        const frame = buffer.slice(0, index);
+-        buffer = buffer.slice(index + 2);
+-        let event = "message";
+-        let data = "";
+-        for (const line of frame.split("\n")) {
+-          if (line.startsWith("event: ")) event = line.slice(7);
+-          else if (line.startsWith("data: ")) data += line.slice(6);
+-        }
+-        if (data) yield { event, data: JSON.parse(data) as Record<string, unknown> };
+-        index = buffer.indexOf("\n\n");
+-      }
+-    }
+-  } finally {
+-    controller.abort();
+-    try {
+-      reader.releaseLock();
+-    } catch {
+-      // The abort already released the reader.
+-    }
+-  }
+-}
+-
+-async function collect(
+-  handle: ServerHandle,
+-  turnId: string,
+-  options: {
+-    stopAfterDeltas?: number;
+-    onDelta?: (event: SseEvent, index: number) => Promise<void>;
+-  } = {},
+-) {
+-  const events: SseEvent[] = [];
+-  let deltas = 0;
+-  for await (const event of stream(handle, turnId)) {
+-    events.push(event);
+-    if (event.event === "delta") {
+-      deltas += 1;
+-      await options.onDelta?.(event, deltas);
+-      if (options.stopAfterDeltas !== undefined && deltas >= options.stopAfterDeltas) break;
+-    }
+-    if (event.event === "status" || event.event === "missing") break;
+-  }
+-  return events;
+-}
+-
+-const eventsFor = (path: string, turnId: string, kind: string) => {
+-  try {
+-    return readFileSync(path, "utf8")
+-      .split("\n")
+-      .filter(Boolean)
+-      .map(
+-        (line) =>
+-          JSON.parse(line) as {
+-            kind: string;
+-            turnId: string;
+-            seq?: number;
+-            text?: string;
+-            at?: string;
+-          },
+-      )
+-      .filter((event) => event.kind === kind && event.turnId === turnId);
+-  } catch {
+-    return [];
+-  }
+-};
+-
+-const checks: Array<{ name: string; detail: string }> = [];
++import {
++  accept,
++  call,
++  chunk,
++  collect,
++  compose,
++  databasePortForRun,
++  dbCount,
++  eventsFor,
++  full,
++  health,
++  project,
++  runDir,
++  sleep,
++  startServer,
++  stats,
++  stopServer,
++  stream,
++  turnFor,
++  turns,
++  until,
++  type Reply,
++  type ServerHandle,
++  type SseEvent,
++} from "./harness.ts";
++import { runFailureCases } from "./failures.ts";
++
++const checks: Array<{ name: string; detail: string; passed: boolean }> = [];
+@@ -287 +39 @@ function ok(name: string, detail: string) {
+-  checks.push({ name, detail });
++  checks.push({ name, detail, passed: true });
+@@ -291,11 +42,0 @@ function ok(name: string, detail: string) {
+-const accept = (
+-  handle: ServerHandle,
+-  input: { messageId: string; conversationId: string; text: string; chunkDelayMs: number },
+-) =>
+-  call<{ turnId: string; attemptId: string; status: string; reused: boolean }>(
+-    handle,
+-    "POST",
+-    "/api/messages",
+-    input,
+-  );
+-
+@@ -308 +49 @@ try {
+-  dbPort = Number(compose("port", "db", "5432").split(":").at(-1));
++  dbPort = databasePortForRun;
+@@ -444,0 +186 @@ try {
++    assert.equal(accepted.status, 200);
+@@ -750,0 +493 @@ try {
++    assert.equal(accepted.status, 200);
+@@ -821,0 +565,12 @@ try {
++  const failureRun = await runFailureCases({
++    dbPort,
++    runDir,
++    servers,
++    live: () => live,
++    setLive: (handle) => {
++      live = handle;
++    },
++  });
++  checks.push(...failureRun.checks);
++  Object.assign(observed, failureRun.observed);
++
+@@ -826 +581,7 @@ try {
+-  console.log(`\n${checks.length} checks passed. Diagnostics: ${runDir}`);
++  const failed = checks.filter((check) => !check.passed);
++  if (failed.length > 0) {
++    console.error(`\n${failed.length} of ${checks.length} checks failed. Diagnostics: ${runDir}`);
++    process.exitCode = 1;
++  } else {
++    console.log(`\n${checks.length} checks passed. Diagnostics: ${runDir}`);
++  }
+diff --git a/spikes/12-turn-ownership/server.ts b/spikes/12-turn-ownership/server.ts
+index 326374e..2e3423e 100644
+--- a/spikes/12-turn-ownership/server.ts
++++ b/spikes/12-turn-ownership/server.ts
+@@ -115,0 +116 @@ const server = createServer(async (req, res) => {
++      if (result.kind === "conflict") return json(res, 409, { error: "message_conflict" });
+@@ -154,0 +156,8 @@ const server = createServer(async (req, res) => {
++                  if (read.snapshot) {
++                    sendEvent(res, "snapshot", {
++                      type: "snapshot",
++                      throughSeq: read.snapshot.throughSeq,
++                      text: read.snapshot.text,
++                    } satisfies DeliveryEvent);
++                    position = Math.max(position, read.snapshot.throughSeq);
++                  }
+@@ -190,2 +199,7 @@ const server = createServer(async (req, res) => {
+-        if (result.kind === "stopped") return json(res, 200, { stopped: true, status: "stopped" });
+-        return json(res, 200, { stopped: false, status: result.status });
++        if (result.kind === "stopped")
++          return json(res, 200, { stopped: true, status: "stopped", providerCancelled: false });
++        return json(res, 200, {
++          stopped: false,
++          status: result.status,
++          providerCancelled: false,
++        });
+@@ -230,0 +245,15 @@ const server = createServer(async (req, res) => {
++    if (method === "POST" && url.pathname === "/api/debug/retention/expire") {
++      const body = (await readBody(req)) as { turnId?: string; throughSeq?: number };
++      if (!body.turnId || typeof body.throughSeq !== "number")
++        return json(res, 400, { error: "invalid_retention" });
++      const result = await runtime.runPromise(
++        Effect.gen(function* () {
++          const ownership = yield* Ownership;
++          return yield* ownership.expireRetention(body.turnId!, body.throughSeq!);
++        }),
++      );
++      if (result.kind === "not_found") return json(res, 404, { error: "not_found" });
++      if (result.kind === "invalid") return json(res, 409, result);
++      return json(res, 200, result);
++    }
++

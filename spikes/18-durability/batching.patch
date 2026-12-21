@@ -1,0 +1,1376 @@
+diff --git a/spikes/12-turn-ownership/bench.ts b/spikes/12-turn-ownership/bench.ts
+new file mode 100644
+index 0000000..c28304e
+--- /dev/null
++++ b/spikes/12-turn-ownership/bench.ts
+@@ -0,0 +1,1060 @@
++// Repeatable loopback benchmark for the ownership spike's commit policy.
++//
++// It runs the real path: Effect SQL writes to a disposable PostgreSQL in
++// Docker, the SSE endpoint reads committed chunks, and a scripted provider
++// produces the same twelve chunks for every reply. Each policy commits either
++// every chunk or one transaction per 25/100 ms window. The benchmark reports
++// time to first visible delta, completion, write transactions per reply, peak
++// server RSS and errors. A crash case kills the server after a delta is visible
++// and compares what the reader saw with what the database kept. The optimistic
++// delivery mode is the negative control: it must lose visible text, proving the
++// comparison detects it.
++//
++// Usage: node spikes/12-turn-ownership/bench.ts [--smoke]
++import assert from "node:assert/strict";
++import { execFileSync, spawn, type ChildProcess } from "node:child_process";
++import { once } from "node:events";
++import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { cpus, loadavg } from "node:os";
++import { resolve } from "node:path";
++import { fixedChunks } from "./provider.ts";
++
++const here = import.meta.dirname;
++const root = resolve(here, "../..");
++const runDir = resolve(
++  root,
++  ".test-results",
++  `spike12-bench-${new Date().toISOString().replace(/[:.]/g, "-")}`,
++);
++mkdirSync(runDir, { recursive: true });
++
++const arg = (name: string, fallback: string): string => {
++  const index = process.argv.indexOf(`--${name}`);
++  const value = index >= 0 ? process.argv[index + 1] : undefined;
++  return value ?? fallback;
++};
++const smoke = process.argv.includes("--smoke");
++const runs = Number(arg("runs", smoke ? "1" : "3"));
++const replies = Number(arg("replies", smoke ? "3" : "30"));
++const chunks = Number(arg("chunks", "12"));
++const chunkDelayMs = Number(arg("chunk-delay", "10"));
++const pollMs = Number(arg("poll-ms", "50"));
++const policies = arg("policies", "immediate,batch-25,batch-100")
++  .split(",")
++  .map((name) => {
++    if (name === "immediate") return { name, batchMs: 0 };
++    const match = /^batch-(\d+)$/.exec(name);
++    if (!match) throw new Error(`Unknown policy ${name}`);
++    return { name, batchMs: Number(match[1]) };
++  });
++const concurrencies = arg("concurrency", smoke ? "1" : "1,10,50")
++  .split(",")
++  .map(Number);
++const withSensitivity = arg("sensitivity", smoke ? "0" : "1") === "1";
++const withCrash = arg("crash", "1") === "1";
++const withControl = arg("control", "1") === "1";
++const crashChunks = 40;
++const expectedText = fixedChunks(chunks).join("");
++
++const sleep = (ms: number) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
++
++const composeFor = (project: string, ...args: string[]) =>
++  execFileSync(
++    "docker",
++    [
++      "compose",
++      "--progress",
++      "quiet",
++      "--env-file",
++      "/dev/null",
++      "-p",
++      project,
++      "-f",
++      "infra/compose.yaml",
++      ...args,
++    ],
++    { cwd: root, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
++  ).trim();
++
++interface ServerHandle {
++  readonly name: string;
++  readonly child: ChildProcess;
++  readonly url: string;
++  readonly processId: string;
++  readonly pid: number;
++  readonly events: string;
++  readonly log: string;
++  dead: boolean;
++}
++
++interface ServerOptions {
++  readonly name: string;
++  readonly dir: string;
++  readonly dbPort: number;
++  readonly batchMs: number;
++  readonly pollMs: number;
++  readonly chunkCount: number;
++  readonly publish: "committed" | "optimistic";
++}
++
++function startServer(options: ServerOptions): Promise<ServerHandle> {
++  const events = resolve(options.dir, `${options.name}.events.jsonl`);
++  const log = resolve(options.dir, `${options.name}.log`);
++  const child = spawn(
++    process.execPath,
++    [
++      resolve(here, "server.ts"),
++      "--db-port",
++      String(options.dbPort),
++      "--events",
++      events,
++      "--lease-ttl",
++      "1200",
++      "--batch-ms",
++      String(options.batchMs),
++      "--poll-ms",
++      String(options.pollMs),
++      "--chunks",
++      String(options.chunkCount),
++      "--publish",
++      options.publish,
++    ],
++    { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
++  );
++  const out = createWriteStream(log);
++  child.stdout?.pipe(out);
++  child.stderr?.pipe(out);
++  return new Promise((resolveStart, reject) => {
++    let buffer = "";
++    let settled = false;
++    const timer = setTimeout(() => {
++      if (settled) return;
++      settled = true;
++      reject(new Error(`server ${options.name} did not print READY\n${readFileSync(log, "utf8")}`));
++    }, 20_000);
++    child.stdout?.setEncoding("utf8");
++    child.stdout?.on("data", (chunk: string) => {
++      buffer += chunk;
++      let index = buffer.indexOf("\n");
++      while (index >= 0) {
++        const line = buffer.slice(0, index);
++        buffer = buffer.slice(index + 1);
++        if (line.startsWith("READY ") && !settled) {
++          const info = JSON.parse(line.slice(6)) as {
++            url: string;
++            processId: string;
++            pid: number;
++          };
++          settled = true;
++          clearTimeout(timer);
++          resolveStart({ name: options.name, child, events, log, dead: false, ...info });
++        }
++        index = buffer.indexOf("\n");
++      }
++    });
++    child.once("exit", (code, signal) => {
++      if (settled) return;
++      settled = true;
++      clearTimeout(timer);
++      reject(new Error(`server ${options.name} exited before READY: ${code ?? signal}`));
++    });
++  });
++}
++
++async function stopServer(handle: ServerHandle) {
++  if (handle.dead) return;
++  handle.dead = true;
++  const exited = once(handle.child, "exit");
++  handle.child.kill("SIGTERM");
++  await Promise.race([exited, sleep(3000)]);
++  if (handle.child.exitCode === null && handle.child.signalCode === null)
++    handle.child.kill("SIGKILL");
++}
++
++interface Reply<T = unknown> {
++  readonly status: number;
++  readonly body: T;
++}
++
++async function call<T = unknown>(
++  handle: ServerHandle,
++  method: string,
++  path: string,
++  body?: unknown,
++): Promise<Reply<T>> {
++  const response = await fetch(`${handle.url}${path}`, {
++    method,
++    headers: body === undefined ? undefined : { "content-type": "application/json" },
++    body: body === undefined ? undefined : JSON.stringify(body),
++  });
++  const text = await response.text();
++  return { status: response.status, body: (text ? JSON.parse(text) : null) as T };
++}
++
++interface TurnView {
++  turnId: string;
++  messageId: string;
++  status: string;
++  text: string;
++  attempts: Array<{ attemptId: string; status: string; processId: string }>;
++  chunks: Array<{ seq: number; attemptId: string; text: string; committedAt: string }>;
++}
++
++async function turns(handle: ServerHandle) {
++  return (await call<{ turns: TurnView[] }>(handle, "GET", "/api/turns")).body.turns;
++}
++
++async function turnFor(handle: ServerHandle, messageId: string) {
++  return (await turns(handle)).filter((turn) => turn.messageId === messageId).at(-1);
++}
++
++interface StatsView {
++  owner: boolean;
++  pid: number;
++  rssBytes: number;
++  peakRssBytes: number;
++  counts: {
++    messages: number;
++    turns: number;
++    inferenceStarts: number;
++    chunks: number;
++    attemptsByStatus: Record<string, number>;
++    guardEvents: Record<string, number>;
++  };
++}
++
++async function stats(handle: ServerHandle) {
++  return (await call<StatsView>(handle, "GET", "/api/stats")).body;
++}
++
++async function health(handle: ServerHandle) {
++  return (await call<{ owner: boolean }>(handle, "GET", "/api/health")).body;
++}
++
++async function until<T>(
++  label: string,
++  check: () => Promise<T | undefined | false>,
++  timeoutMs = 8000,
++): Promise<T> {
++  const deadline = Date.now() + timeoutMs;
++  while (Date.now() < deadline) {
++    const value = await check();
++    if (value) return value;
++    await sleep(25);
++  }
++  throw new Error(`Timed out waiting for ${label}`);
++}
++
++interface Delivery {
++  text: string;
++  deltas: number;
++  firstDeltaMs: number | null;
++  firstDeltaAfterAcceptMs: number | null;
++  terminalMs: number | null;
++  status: string | null;
++  statusText: string | null;
++  attempts: number | null;
++  errors: string[];
++}
++
++async function follow(
++  handle: ServerHandle,
++  turnId: string,
++  startedAt: number,
++  acceptMs: number,
++  options: { stopAfterDeltas?: number } = {},
++): Promise<Delivery> {
++  const delivery: Delivery = {
++    text: "",
++    deltas: 0,
++    firstDeltaMs: null,
++    firstDeltaAfterAcceptMs: null,
++    terminalMs: null,
++    status: null,
++    statusText: null,
++    attempts: null,
++    errors: [],
++  };
++  const controller = new AbortController();
++  try {
++    const response = await fetch(`${handle.url}/api/turns/${turnId}/events?cursor=0`, {
++      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]),
++    });
++    if (response.status !== 200) {
++      delivery.errors.push(`sse status ${response.status}`);
++      return delivery;
++    }
++    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
++    let buffer = "";
++    while (true) {
++      const { value, done } = await reader.read();
++      if (done) break;
++      buffer += value;
++      let index = buffer.indexOf("\n\n");
++      while (index >= 0) {
++        const frame = buffer.slice(0, index);
++        buffer = buffer.slice(index + 2);
++        let event = "message";
++        let data = "";
++        for (const line of frame.split("\n")) {
++          if (line.startsWith("event: ")) event = line.slice(7);
++          else if (line.startsWith("data: ")) data += line.slice(6);
++        }
++        if (data) {
++          const payload = JSON.parse(data) as Record<string, unknown>;
++          if (event === "delta") {
++            delivery.deltas += 1;
++            const now = performance.now();
++            if (delivery.firstDeltaMs === null) {
++              delivery.firstDeltaMs = now - startedAt;
++              delivery.firstDeltaAfterAcceptMs = now - startedAt - acceptMs;
++            }
++            delivery.text += String(payload.text);
++            if (
++              options.stopAfterDeltas !== undefined &&
++              delivery.deltas >= options.stopAfterDeltas
++            ) {
++              return delivery;
++            }
++          } else if (event === "status") {
++            delivery.status = String(payload.status);
++            delivery.statusText = String(payload.text);
++            delivery.attempts = Number(payload.attempts);
++            delivery.terminalMs = performance.now() - startedAt;
++            return delivery;
++          } else if (event === "missing") {
++            delivery.errors.push("missing turn");
++            return delivery;
++          }
++        }
++        index = buffer.indexOf("\n\n");
++      }
++    }
++    delivery.errors.push("stream ended without a terminal status");
++  } catch (error) {
++    delivery.errors.push(`sse ${error instanceof Error ? error.message : String(error)}`);
++  } finally {
++    controller.abort();
++  }
++  return delivery;
++}
++
++interface Sample {
++  readonly policy: string;
++  readonly concurrency: number;
++  readonly run: number;
++  readonly warmup: boolean;
++  readonly messageId: string;
++  readonly turnId: string | null;
++  readonly acceptMs: number;
++  readonly delivery: Delivery;
++  readonly expectedText: string;
++}
++
++async function submitReply(
++  handle: ServerHandle,
++  policy: string,
++  concurrency: number,
++  run: number,
++  warmup: boolean,
++  label: string,
++): Promise<Sample> {
++  const messageId = `${handle.name}-${label}-${crypto.randomUUID().slice(0, 8)}`;
++  const startedAt = performance.now();
++  let acceptMs = 0;
++  let accepted: Reply<{ turnId: string }>;
++  try {
++    accepted = await call<{ turnId: string }>(handle, "POST", "/api/messages", {
++      messageId,
++      conversationId: handle.name,
++      text: "benchmark reply",
++      chunkDelayMs,
++    });
++    acceptMs = performance.now() - startedAt;
++  } catch (error) {
++    return {
++      policy,
++      concurrency,
++      run,
++      warmup,
++      messageId,
++      turnId: null,
++      acceptMs,
++      delivery: {
++        text: "",
++        deltas: 0,
++        firstDeltaMs: null,
++        firstDeltaAfterAcceptMs: null,
++        terminalMs: null,
++        status: null,
++        statusText: null,
++        attempts: null,
++        errors: [`accept ${error instanceof Error ? error.message : String(error)}`],
++      },
++      expectedText,
++    };
++  }
++  if (accepted.status !== 200) {
++    return {
++      policy,
++      concurrency,
++      run,
++      warmup,
++      messageId,
++      turnId: null,
++      acceptMs,
++      delivery: {
++        text: "",
++        deltas: 0,
++        firstDeltaMs: null,
++        firstDeltaAfterAcceptMs: null,
++        terminalMs: null,
++        status: null,
++        statusText: null,
++        attempts: null,
++        errors: [`accept status ${accepted.status}`],
++      },
++      expectedText,
++    };
++  }
++  const delivery = await follow(handle, accepted.body.turnId, startedAt, acceptMs);
++  return {
++    policy,
++    concurrency,
++    run,
++    warmup,
++    messageId,
++    turnId: accepted.body.turnId,
++    acceptMs,
++    delivery,
++    expectedText,
++  };
++}
++
++async function wave(
++  handle: ServerHandle,
++  policy: string,
++  concurrency: number,
++  run: number,
++  warmup: boolean,
++  count: number,
++  label: string,
++) {
++  return Promise.all(
++    Array.from({ length: count }, (_, index) =>
++      submitReply(handle, policy, concurrency, run, warmup, `${label}-${index}`),
++    ),
++  );
++}
++
++interface LoggedEvent {
++  kind: string;
++  turnId: string;
++  attemptId?: string;
++  seq?: number;
++  text?: string;
++  rows?: number;
++  seqs?: number[];
++  outcome?: string;
++  at?: string;
++  processId?: string;
++}
++
++const readEvents = (path: string): LoggedEvent[] => {
++  try {
++    return readFileSync(path, "utf8")
++      .split("\n")
++      .filter(Boolean)
++      .map((line) => JSON.parse(line) as LoggedEvent);
++  } catch {
++    return [];
++  }
++};
++
++const eventsFor = (path: string, turnId: string, kind: string) =>
++  readEvents(path).filter((event) => event.turnId === turnId && event.kind === kind);
++
++interface TurnMetrics {
++  starts: number;
++  produced: number;
++  writes: number;
++  rows: number;
++  finalBatchRows: number;
++  lastSeq: number;
++  outcomes: string[];
++  finishAfterLastCommit: boolean;
++  batchSizes: number[];
++}
++
++function turnMetrics(events: LoggedEvent[], turnId: string): TurnMetrics {
++  const own = events.filter((event) => event.turnId === turnId);
++  const commits = own.filter((event) => event.kind === "commit");
++  const committed = commits.filter((event) => event.outcome === "committed");
++  const finish = own.filter((event) => event.kind === "finish").at(-1);
++  const lastCommit = commits.at(-1);
++  return {
++    starts: own.filter((event) => event.kind === "start").length,
++    produced: own.filter((event) => event.kind === "produced").length,
++    writes: committed.length,
++    rows: committed.reduce((sum, event) => sum + (event.rows ?? 0), 0),
++    finalBatchRows: lastCommit?.rows ?? 0,
++    lastSeq: Math.max(0, ...commits.flatMap((event) => event.seqs ?? [])),
++    outcomes: commits.map((event) => event.outcome ?? "unknown"),
++    finishAfterLastCommit:
++      finish?.at !== undefined &&
++      lastCommit?.at !== undefined &&
++      Date.parse(finish.at) >= Date.parse(lastCommit.at),
++    batchSizes: committed.map((event) => event.rows ?? 0),
++  };
++}
++
++const percentile = (values: number[], fraction: number) => {
++  if (values.length === 0) return Number.NaN;
++  const sorted = [...values].sort((left, right) => left - right);
++  const position = (sorted.length - 1) * fraction;
++  const lower = Math.floor(position);
++  const upper = Math.ceil(position);
++  return sorted[lower]! + (sorted[upper]! - sorted[lower]!) * (position - lower);
++};
++
++const summarise = (values: number[]) => ({
++  n: values.length,
++  p50: percentile(values, 0.5),
++  p95: percentile(values, 0.95),
++  min: values.length ? Math.min(...values) : Number.NaN,
++  max: values.length ? Math.max(...values) : Number.NaN,
++  mean: values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : Number.NaN,
++});
++
++const commonPrefixLength = (left: string, right: string) => {
++  let index = 0;
++  while (index < left.length && index < right.length && left[index] === right[index]) index += 1;
++  return index;
++};
++
++const round = (value: number) => Math.round(value * 10) / 10;
++
++interface CellResult {
++  policy: string;
++  batchMs: number;
++  concurrency: number;
++  pollMs: number;
++  runs: number;
++  wallMs: number;
++  samples: number;
++  warmupSamples: number;
++  acceptMs: ReturnType<typeof summarise>;
++  firstDeltaMs: ReturnType<typeof summarise>;
++  firstDeltaAfterAcceptMs: ReturnType<typeof summarise>;
++  completionMs: ReturnType<typeof summarise>;
++  writesPerReply: ReturnType<typeof summarise>;
++  rowsPerReply: ReturnType<typeof summarise>;
++  finalBatchRows: ReturnType<typeof summarise>;
++  batchSizes: Record<string, number>;
++  peakRssBytes: number;
++  initialRssBytes: number;
++  errors: string[];
++  checks: Record<string, boolean | number | string>;
++  loadBefore: number[];
++  loadAfter: number[];
++  raw: {
++    acceptMs: number[];
++    firstDeltaMs: number[];
++    completionMs: number[];
++    writes: number[];
++  };
++}
++
++function verifySample(sample: Sample, metrics: TurnMetrics, errors: string[]) {
++  const where = `${sample.policy}/c${sample.concurrency}/r${sample.run}/${sample.messageId}`;
++  for (const error of sample.delivery.errors) errors.push(`${where}: ${error}`);
++  if (sample.delivery.status !== "completed")
++    errors.push(`${where}: status ${sample.delivery.status ?? "none"}`);
++  if (sample.delivery.text !== sample.expectedText)
++    errors.push(`${where}: visible text differs (${sample.delivery.text.length} chars)`);
++  if (sample.delivery.statusText !== sample.expectedText)
++    errors.push(`${where}: terminal text differs`);
++  if (sample.delivery.deltas !== chunks)
++    errors.push(`${where}: ${sample.delivery.deltas} deltas, expected ${chunks}`);
++  if (metrics.starts !== 1) errors.push(`${where}: ${metrics.starts} provider starts`);
++  if (metrics.produced !== chunks)
++    errors.push(`${where}: ${metrics.produced} produced, expected ${chunks}`);
++  if (metrics.rows !== chunks) errors.push(`${where}: ${metrics.rows} committed rows`);
++  if (metrics.lastSeq !== chunks) errors.push(`${where}: last committed seq ${metrics.lastSeq}`);
++  if (!metrics.finishAfterLastCommit)
++    errors.push(`${where}: attempt finished before the last commit`);
++  if (metrics.outcomes.some((outcome) => outcome !== "committed"))
++    errors.push(`${where}: commit outcomes ${metrics.outcomes.join(",")}`);
++}
++
++async function runCell(options: {
++  policy: { name: string; batchMs: number };
++  concurrency: number;
++  run: number;
++  replies: number;
++  pollMs: number;
++  dir: string;
++  dbPort: number;
++}): Promise<CellResult> {
++  const name = `${options.policy.name}-c${options.concurrency}-p${options.pollMs}-r${options.run}`;
++  const handle = await startServer({
++    name,
++    dir: options.dir,
++    dbPort: options.dbPort,
++    batchMs: options.policy.batchMs,
++    pollMs: options.pollMs,
++    chunkCount: chunks,
++    publish: "committed",
++  });
++  try {
++    const initial = await stats(handle);
++    const loadBefore = loadavg();
++    const startedAt = Date.now();
++    const warmupCount = Math.min(options.concurrency, 10);
++    const warmup = await wave(
++      handle,
++      options.policy.name,
++      options.concurrency,
++      options.run,
++      true,
++      warmupCount,
++      "warmup",
++    );
++    const samples: Sample[] = [];
++    const target = Math.max(options.replies, options.concurrency);
++    const waves = Math.max(1, Math.ceil(target / options.concurrency));
++    for (let index = 0; index < waves; index += 1) {
++      const count = Math.min(options.concurrency, target - samples.length);
++      if (count <= 0) break;
++      samples.push(
++        ...(await wave(
++          handle,
++          options.policy.name,
++          options.concurrency,
++          options.run,
++          false,
++          count,
++          `m${index}`,
++        )),
++      );
++    }
++    const finalStats = await stats(handle);
++    const history = await turns(handle);
++    const events = readEvents(handle.events);
++    const loadAfter = loadavg();
++    const wallMs = Date.now() - startedAt;
++
++    const errors: string[] = [];
++    for (const sample of [...warmup, ...samples]) {
++      verifySample(sample, turnMetrics(events, sample.turnId ?? ""), errors);
++    }
++    const ownTurns = history.filter((turn) => turn.messageId.startsWith(`${handle.name}-`));
++    const terminal = ownTurns.filter((turn) => turn.status === "completed");
++    if (terminal.length !== ownTurns.length)
++      errors.push(`${terminal.length}/${ownTurns.length} turns completed`);
++    if (ownTurns.length !== warmup.length + samples.length)
++      errors.push(`${ownTurns.length} persisted turns, expected ${warmup.length + samples.length}`);
++    for (const turn of terminal) {
++      if (turn.text !== expectedText) errors.push(`${turn.turnId}: persisted text differs`);
++      if (turn.attempts.length !== 1)
++        errors.push(`${turn.turnId}: ${turn.attempts.length} attempts`);
++    }
++    const starts = finalStats.counts.inferenceStarts - initial.counts.inferenceStarts;
++    const messages = finalStats.counts.messages - initial.counts.messages;
++    const rows = finalStats.counts.chunks - initial.counts.chunks;
++    if (starts !== warmup.length + samples.length)
++      errors.push(`${starts} inference starts, expected ${warmup.length + samples.length}`);
++    if (messages !== warmup.length + samples.length)
++      errors.push(`${messages} messages, expected ${warmup.length + samples.length}`);
++    if (rows !== (warmup.length + samples.length) * chunks)
++      errors.push(`${rows} chunk rows, expected ${(warmup.length + samples.length) * chunks}`);
++    const guardEvents = Object.entries(finalStats.counts.guardEvents).filter(
++      ([, count]) => count > 0,
++    );
++    if (guardEvents.length) errors.push(`guard events ${JSON.stringify(guardEvents)}`);
++
++    const measured = samples.filter((sample) => !sample.warmup);
++    const measuredMetrics = measured.map((sample) => turnMetrics(events, sample.turnId ?? ""));
++    const batchSizes: Record<string, number> = {};
++    for (const metrics of measuredMetrics)
++      for (const size of metrics.batchSizes)
++        batchSizes[String(size)] = (batchSizes[String(size)] ?? 0) + 1;
++
++    return {
++      policy: options.policy.name,
++      batchMs: options.policy.batchMs,
++      concurrency: options.concurrency,
++      pollMs: options.pollMs,
++      runs: 1,
++      wallMs,
++      samples: measured.length,
++      warmupSamples: warmup.length,
++      acceptMs: summarise(measured.map((sample) => sample.acceptMs)),
++      firstDeltaMs: summarise(measured.map((sample) => sample.delivery.firstDeltaMs ?? Number.NaN)),
++      firstDeltaAfterAcceptMs: summarise(
++        measured.map((sample) => sample.delivery.firstDeltaAfterAcceptMs ?? Number.NaN),
++      ),
++      completionMs: summarise(measured.map((sample) => sample.delivery.terminalMs ?? Number.NaN)),
++      writesPerReply: summarise(measuredMetrics.map((metrics) => metrics.writes)),
++      rowsPerReply: summarise(measuredMetrics.map((metrics) => metrics.rows)),
++      finalBatchRows: summarise(measuredMetrics.map((metrics) => metrics.finalBatchRows)),
++      batchSizes,
++      peakRssBytes: finalStats.peakRssBytes,
++      initialRssBytes: initial.rssBytes,
++      errors: errors.slice(0, 20),
++      checks: {
++        visibleTextExact: measured.every((sample) => sample.delivery.text === expectedText),
++        terminalTextExact: measured.every((sample) => sample.delivery.statusText === expectedText),
++        terminalTurns: terminal.length,
++        expectedTerminalTurns: ownTurns.length,
++        providerStarts: starts,
++        expectedProviderStarts: warmup.length + samples.length,
++        committedRows: rows,
++        expectedCommittedRows: (warmup.length + samples.length) * chunks,
++        finalBatchFlushed: measuredMetrics.every((metrics) => metrics.lastSeq === chunks),
++        finishAfterLastCommit: measuredMetrics.every((metrics) => metrics.finishAfterLastCommit),
++      },
++      loadBefore,
++      loadAfter,
++      raw: {
++        acceptMs: measured.map((sample) => round(sample.acceptMs)),
++        firstDeltaMs: measured.map((sample) => round(sample.delivery.firstDeltaMs ?? Number.NaN)),
++        completionMs: measured.map((sample) => round(sample.delivery.terminalMs ?? Number.NaN)),
++        writes: measuredMetrics.map((metrics) => metrics.writes),
++      },
++    };
++  } finally {
++    await stopServer(handle);
++  }
++}
++
++interface CrashResult {
++  label: string;
++  policy: string;
++  batchMs: number;
++  publish: string;
++  chunks: number;
++  signal: string | null;
++  visibleChars: number;
++  persistedChars: number;
++  visibleNotPersistedChars: number;
++  persistedNotVisibleChars: number;
++  deliveredDeltas: number;
++  committedChunks: number;
++  attemptCount: number;
++  statusAfterRestart: string;
++  startsInRestarted: number;
++  stillInterrupted: string | null;
++  peakRssBytes: number;
++  detectedLoss: boolean;
++}
++
++async function crashCase(options: {
++  label: string;
++  policy: string;
++  dir: string;
++  dbPort: number;
++  batchMs: number;
++  pollMs: number;
++  publish: "committed" | "optimistic";
++}): Promise<CrashResult> {
++  const name = `crash-${options.label}`;
++  const handle = await startServer({
++    name,
++    dir: options.dir,
++    dbPort: options.dbPort,
++    batchMs: options.batchMs,
++    pollMs: options.pollMs,
++    chunkCount: crashChunks,
++    publish: options.publish,
++  });
++  const messageId = `${name}-${crypto.randomUUID().slice(0, 8)}`;
++  const startedAt = performance.now();
++  const accepted = await call<{ turnId: string }>(handle, "POST", "/api/messages", {
++    messageId,
++    conversationId: name,
++    text: "crash",
++    chunkDelayMs,
++  });
++  assert.equal(accepted.status, 200, "crash accept");
++  const delivery = await follow(handle, accepted.body.turnId, startedAt, 0, {
++    stopAfterDeltas: 1,
++  });
++  assert.ok(delivery.firstDeltaMs !== null, "crash case needs a visible delta before the kill");
++  const before = await stats(handle);
++  handle.dead = true;
++  const exited = once(handle.child, "exit");
++  handle.child.kill("SIGKILL");
++  const [, signal] = await exited;
++  assert.equal(signal, "SIGKILL");
++
++  const restarted = await startServer({
++    name: `${name}-restart`,
++    dir: options.dir,
++    dbPort: options.dbPort,
++    batchMs: options.batchMs,
++    pollMs: options.pollMs,
++    chunkCount: crashChunks,
++    publish: options.publish,
++  });
++  try {
++    await until("restart owns the lease", async () => (await health(restarted)).owner);
++    const turn = await until("turn is interrupted after restart", async () => {
++      const current = await turnFor(restarted, messageId);
++      return current?.status === "interrupted" ? current : undefined;
++    });
++    await sleep(600);
++    const after = await turnFor(restarted, messageId);
++    const common = commonPrefixLength(delivery.text, turn.text);
++    const result: CrashResult = {
++      label: options.label,
++      policy: options.policy,
++      batchMs: options.batchMs,
++      publish: options.publish,
++      chunks: crashChunks,
++      signal,
++      visibleChars: delivery.text.length,
++      persistedChars: turn.text.length,
++      visibleNotPersistedChars: delivery.text.length - common,
++      persistedNotVisibleChars: turn.text.length - common,
++      deliveredDeltas: delivery.deltas,
++      committedChunks: turn.chunks.length,
++      attemptCount: turn.attempts.length,
++      statusAfterRestart: turn.status,
++      startsInRestarted: eventsFor(restarted.events, turn.turnId, "start").length,
++      stillInterrupted: after?.status ?? null,
++      peakRssBytes: before.peakRssBytes,
++      detectedLoss: delivery.text.length - common > 0,
++    };
++    assert.equal(result.attemptCount, 1, "crash keeps one attempt");
++    assert.equal(result.statusAfterRestart, "interrupted");
++    assert.equal(result.stillInterrupted, "interrupted");
++    assert.equal(result.startsInRestarted, 0, "restart must not start another call");
++    return result;
++  } finally {
++    await stopServer(restarted);
++  }
++}
++
++const megabytes = (bytes: number) => round(bytes / 1024 / 1024);
++
++function printCell(cell: CellResult) {
++  console.log(
++    `${cell.policy.padEnd(10)} c=${String(cell.concurrency).padStart(2)} n=${String(cell.samples).padStart(3)} ` +
++      `first p50=${String(round(cell.firstDeltaMs.p50)).padStart(6)} p95=${String(round(cell.firstDeltaMs.p95)).padStart(6)} ` +
++      `done p50=${String(round(cell.completionMs.p50)).padStart(6)} p95=${String(round(cell.completionMs.p95)).padStart(6)} ` +
++      `writes=${round(cell.writesPerReply.mean)} final=${round(cell.finalBatchRows.mean)} ` +
++      `rss=${megabytes(cell.peakRssBytes)}MB errors=${cell.errors.length}`,
++  );
++  for (const error of cell.errors) console.log(`  ! ${error}`);
++}
++
++const cellRow = (cell: CellResult) =>
++  `| ${cell.policy} | ${cell.batchMs} | ${cell.concurrency} | ${cell.pollMs} | ${cell.samples} | ` +
++  `${round(cell.firstDeltaMs.p50)} | ${round(cell.firstDeltaMs.p95)} | ` +
++  `${round(cell.completionMs.p50)} | ${round(cell.completionMs.p95)} | ` +
++  `${round(cell.writesPerReply.mean)} | ${round(cell.rowsPerReply.mean)} | ` +
++  `${round(cell.finalBatchRows.mean)} | ${megabytes(cell.peakRssBytes)} | ${cell.errors.length} |`;
++
++const crashRow = (result: CrashResult) =>
++  `| ${result.label} | ${result.batchMs} | ${result.publish} | ${result.deliveredDeltas} | ` +
++  `${result.visibleChars} | ${result.persistedChars} | ${result.visibleNotPersistedChars} | ` +
++  `${result.persistedNotVisibleChars} | ${result.committedChunks} | ${result.statusAfterRestart} | ` +
++  `${result.startsInRestarted} |`;
++
++async function main() {
++  const results: CellResult[] = [];
++  const sensitivity: CellResult[] = [];
++  const crashes: CrashResult[] = [];
++  const controls: CrashResult[] = [];
++  const machine = {
++    platform: `${process.platform} ${process.arch}`,
++    node: process.version,
++    cpus: cpus().length,
++    model: cpus()[0]?.model ?? "unknown",
++    loadAtStart: loadavg(),
++    loadAtEnd: [] as number[],
++    dockerContainersAtStart: (() => {
++      try {
++        return execFileSync("docker", ["ps", "--format", "{{.Names}}"], { encoding: "utf8" })
++          .trim()
++          .split("\n")
++          .filter(Boolean);
++      } catch {
++        return [];
++      }
++    })(),
++    startedAt: new Date().toISOString(),
++    finishedAt: "",
++    projects: [] as string[],
++  };
++  console.log(`Run directory: ${runDir}`);
++  console.log(
++    `Machine: ${machine.cpus} CPUs (${machine.model}), load ${machine.loadAtStart.map(round).join("/")}`,
++  );
++
++  for (const policy of policies) {
++    const project = `smartex-bench-${policy.name}-${crypto.randomUUID().slice(0, 8)}`;
++    const dir = resolve(runDir, policy.name);
++    mkdirSync(dir, { recursive: true });
++    machine.projects.push(project);
++    console.log(`\n## ${policy.name} (batch ${policy.batchMs} ms) — ${project}`);
++    composeFor(project, "up", "-d", "--wait", "--wait-timeout", "60");
++    const dbPort = Number(composeFor(project, "port", "db", "5432").split(":").at(-1));
++    try {
++      for (const concurrency of concurrencies) {
++        for (let run = 1; run <= runs; run += 1) {
++          const cell = await runCell({
++            policy,
++            concurrency,
++            run,
++            replies,
++            pollMs,
++            dir,
++            dbPort,
++          });
++          results.push(cell);
++          printCell(cell);
++        }
++      }
++      if (withSensitivity) {
++        const cell = await runCell({
++          policy,
++          concurrency: 10,
++          run: 1,
++          replies: 10,
++          pollMs: 5,
++          dir,
++          dbPort,
++        });
++        sensitivity.push(cell);
++        console.log(`sensitivity poll=5 ms`);
++        printCell(cell);
++      }
++      if (withCrash) {
++        const result = await crashCase({
++          label: policy.name,
++          policy: policy.name,
++          dir,
++          dbPort,
++          batchMs: policy.batchMs,
++          pollMs,
++          publish: "committed",
++        });
++        crashes.push(result);
++        console.log(
++          `crash ${policy.name}: visible ${result.visibleChars} chars, persisted ${result.persistedChars}, ` +
++            `lost visible ${result.visibleNotPersistedChars}, starts after restart ${result.startsInRestarted}`,
++        );
++      }
++      if (withControl) {
++        const result = await crashCase({
++          label: `control-${policy.name}`,
++          policy: "optimistic-control",
++          dir,
++          dbPort,
++          batchMs: 300,
++          pollMs,
++          publish: "optimistic",
++        });
++        controls.push(result);
++        console.log(
++          `negative control ${policy.name}: visible ${result.visibleChars} chars, persisted ${result.persistedChars}, ` +
++            `lost visible ${result.visibleNotPersistedChars}`,
++        );
++      }
++    } finally {
++      composeFor(project, "down", "-v");
++    }
++  }
++
++  for (const result of crashes) {
++    assert.equal(
++      result.visibleNotPersistedChars,
++      0,
++      `${result.label} lost visible text across the crash`,
++    );
++  }
++  for (const result of controls) {
++    assert.ok(
++      result.visibleNotPersistedChars > 0,
++      `negative control ${result.label} must show lost visible text`,
++    );
++  }
++
++  machine.loadAtEnd = loadavg();
++  machine.finishedAt = new Date().toISOString();
++
++  const header =
++    "| policy | batch ms | concurrency | poll ms | n | first p50 | first p95 | done p50 | done p95 | writes/reply | rows/reply | final batch | peak RSS MB | errors |";
++  const separator =
++    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |";
++  const crashHeader =
++    "| case | batch ms | publish | visible deltas | visible chars | persisted chars | visible not persisted | persisted not visible | committed chunks | status | starts after restart |";
++  const crashSeparator = "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |";
++
++  const summary = [
++    "# Commit policy benchmark",
++    "",
++    `Run: ${machine.startedAt}`,
++    `Machine: ${machine.cpus} CPUs (${machine.model}), node ${machine.node}, load ${machine.loadAtStart.map(round).join("/")}`,
++    `Config: ${chunks} chunks, ${chunkDelayMs} ms cadence, poll ${pollMs} ms, ${runs} run(s) per cell, ${replies} replies per run`,
++    "",
++    header,
++    separator,
++    ...results.map(cellRow),
++    "",
++    "## Delivery poll sensitivity (10 concurrent, 5 ms poll, 1 run)",
++    "",
++    header,
++    separator,
++    ...sensitivity.map(cellRow),
++    "",
++    "## Crash after a visible delta",
++    "",
++    crashHeader,
++    crashSeparator,
++    ...crashes.map(crashRow),
++    "",
++    "## Negative control: publish before commit (300 ms batch)",
++    "",
++    crashHeader,
++    crashSeparator,
++    ...controls.map(crashRow),
++  ].join("\n");
++
++  writeFileSync(
++    resolve(runDir, "bench-results.json"),
++    `${JSON.stringify(
++      {
++        machine,
++        config: {
++          runs,
++          replies,
++          chunks,
++          chunkDelayMs,
++          pollMs,
++          concurrencies,
++          policies,
++          crashChunks,
++          sensitivityPollMs: withSensitivity ? 5 : null,
++        },
++        results,
++        sensitivity,
++        crashes,
++        controls,
++        summary,
++      },
++      null,
++      2,
++    )}\n`,
++  );
++  writeFileSync(resolve(runDir, "summary.md"), `${summary}\n`);
++  console.log(`\n${summary}`);
++  console.log(`\nResults: ${resolve(runDir, "bench-results.json")}`);
++}
++
++main().catch((error) => {
++  console.error(error);
++  process.exitCode = 1;
++});
+diff --git a/spikes/12-turn-ownership/database.ts b/spikes/12-turn-ownership/database.ts
+index 8a7d1e7..6f9baf1 100644
+--- a/spikes/12-turn-ownership/database.ts
++++ b/spikes/12-turn-ownership/database.ts
+@@ -368 +368 @@ export const finishAttempt = Effect.fn("Db.finishAttempt")(function* (
+-// all checked in one transaction before a chunk is visible. A late writer after
++// all checked in one transaction before any chunk is visible. A late writer after
+@@ -370 +370,4 @@ export const finishAttempt = Effect.fn("Db.finishAttempt")(function* (
+-export const appendChunk = Effect.fn("Db.appendChunk")(function* (input: {
++// Several chunks from one batch commit together, so a time-based commit policy
++// turns many small writes into one transaction. Validation runs first; a
++// rejected batch inserts nothing and records one guard event.
++export const appendChunks = Effect.fn("Db.appendChunks")(function* (input: {
+@@ -373,2 +376 @@ export const appendChunk = Effect.fn("Db.appendChunk")(function* (input: {
+-  seq: number;
+-  text: string;
++  chunks: ReadonlyArray<{ seq: number; text: string }>;
+@@ -380 +382,3 @@ export const appendChunk = Effect.fn("Db.appendChunk")(function* (input: {
+-      const record = (kind: AppendOutcome) =>
++      const first = input.chunks[0];
++      if (!first) return "committed" as const;
++      const record = (kind: AppendOutcome, seq: number = first.seq) =>
+@@ -385 +389 @@ export const appendChunk = Effect.fn("Db.appendChunk")(function* (input: {
+-          seq: input.seq,
++          seq,
+@@ -399,5 +402,0 @@ export const appendChunk = Effect.fn("Db.appendChunk")(function* (input: {
+-      const existing = yield* sql<{ text: string }>`
+-        SELECT text FROM chunks WHERE turn_id = ${input.turnId} AND seq = ${input.seq}
+-      `;
+-      if (existing[0])
+-        return yield* record(existing[0].text === input.text ? "duplicate" : "conflict");
+@@ -407,8 +406,21 @@ export const appendChunk = Effect.fn("Db.appendChunk")(function* (input: {
+-      if (input.seq !== (max[0]?.n ?? 0) + 1) return yield* record("out_of_order");
+-      const inserted = yield* sql<{ seq: number }>`
+-        INSERT INTO chunks (turn_id, attempt_id, seq, text)
+-        VALUES (${input.turnId}, ${input.attemptId}, ${input.seq}, ${input.text})
+-        ON CONFLICT (turn_id, seq) DO NOTHING
+-        RETURNING seq
+-      `;
+-      return inserted[0] ? "committed" : yield* record("duplicate");
++      let expected = (max[0]?.n ?? 0) + 1;
++      const fresh: Array<{ seq: number; text: string }> = [];
++      for (const chunk of input.chunks) {
++        const existing = yield* sql<{ text: string }>`
++          SELECT text FROM chunks WHERE turn_id = ${input.turnId} AND seq = ${chunk.seq}
++        `;
++        if (existing[0]) {
++          if (existing[0].text !== chunk.text) return yield* record("conflict", chunk.seq);
++          expected = Math.max(expected, chunk.seq + 1);
++          continue;
++        }
++        if (chunk.seq !== expected) return yield* record("out_of_order", chunk.seq);
++        expected += 1;
++        fresh.push(chunk);
++      }
++      for (const chunk of fresh) {
++        yield* sql`INSERT INTO chunks (turn_id, attempt_id, seq, text)
++          VALUES (${input.turnId}, ${input.attemptId}, ${chunk.seq}, ${chunk.text})
++          ON CONFLICT (turn_id, seq) DO NOTHING`;
++      }
++      return fresh.length === 0 ? ("duplicate" as const) : ("committed" as const);
+@@ -418,0 +431,15 @@ export const appendChunk = Effect.fn("Db.appendChunk")(function* (input: {
++export const appendChunk = Effect.fn("Db.appendChunk")(function* (input: {
++  turnId: string;
++  attemptId: string;
++  seq: number;
++  text: string;
++  ownerId: string;
++}) {
++  return yield* appendChunks({
++    turnId: input.turnId,
++    attemptId: input.attemptId,
++    ownerId: input.ownerId,
++    chunks: [{ seq: input.seq, text: input.text }],
++  });
++});
++
+diff --git a/spikes/12-turn-ownership/ownership.ts b/spikes/12-turn-ownership/ownership.ts
+index 41f798a..4e754af 100644
+--- a/spikes/12-turn-ownership/ownership.ts
++++ b/spikes/12-turn-ownership/ownership.ts
+@@ -8 +8 @@ import * as Db from "./database.ts";
+-import { scripted } from "./provider.ts";
++import { eventLog, scripted } from "./provider.ts";
+@@ -24,0 +25,10 @@ export interface OwnershipConfig {
++  // 0 commits every chunk as it arrives. A positive value commits whatever
++  // arrived during the window in one transaction, including a final short
++  // batch when the provider stream ends.
++  readonly batchMs?: number;
++  // Fixed scripted text for the benchmark. Undefined keeps the scenario's
++  // attempt-numbered three chunks.
++  readonly chunkTexts?: ReadonlyArray<string>;
++  // "optimistic" is the negative control: it delivers produced but uncommitted
++  // chunks so a crash can be shown to lose text a reader already saw.
++  readonly publish?: "committed" | "optimistic";
+@@ -34,0 +45,6 @@ export interface DeliveryRead {
++interface PendingChunk {
++  readonly seq: number;
++  readonly attemptId: string;
++  readonly text: string;
++}
++
+@@ -102,0 +119,4 @@ export class Ownership extends Context.Service<
++        // Only the optimistic negative control reads this. Committed delivery
++        // never consults it.
++        const pending = yield* Ref.make(new Map<string, ReadonlyArray<PendingChunk>>());
++        const batchMs = config.batchMs ?? 0;
+@@ -110,0 +131,41 @@ export class Ownership extends Context.Service<
++        const appendBatch = Effect.fnUntraced(function* (input: {
++          turnId: string;
++          attemptId: string;
++          batch: ReadonlyArray<{ seq: number; text: string }>;
++        }) {
++          const outcome = yield* run(
++            Db.appendChunks({
++              turnId: input.turnId,
++              attemptId: input.attemptId,
++              chunks: input.batch,
++              ownerId: config.ownerId,
++            }),
++          );
++          eventLog(config.eventsPath, {
++            processId: config.processId,
++            turnId: input.turnId,
++            attemptId: input.attemptId,
++          })({
++            kind: "commit",
++            seqs: input.batch.map((chunk) => chunk.seq),
++            rows: input.batch.length,
++            outcome,
++          });
++          if (outcome === "committed" || outcome === "duplicate") {
++            if (config.publish === "optimistic") {
++              const committed = new Set(input.batch.map((chunk) => chunk.seq));
++              yield* Ref.update(pending, (map) => {
++                const next = new Map(map);
++                next.set(
++                  input.turnId,
++                  (map.get(input.turnId) ?? []).filter((chunk) => !committed.has(chunk.seq)),
++                );
++                return next;
++              });
++            }
++            return;
++          }
++          if (outcome === "owner_mismatch") yield* Ref.set(held, false);
++          return yield* Effect.fail(new AttemptRejected(outcome));
++        });
++
+@@ -119 +180 @@ export class Ownership extends Context.Service<
+-            yield* scripted({
++            const chunks = scripted({
+@@ -127,15 +188,25 @@ export class Ownership extends Context.Service<
+-            }).pipe(
+-              Stream.runForEach(({ seq, text }) =>
+-                Effect.gen(function* () {
+-                  const outcome = yield* run(
+-                    Db.appendChunk({
+-                      turnId: input.turnId,
+-                      attemptId: input.attemptId,
+-                      seq,
+-                      text,
+-                      ownerId: config.ownerId,
+-                    }),
+-                  );
+-                  if (outcome === "committed" || outcome === "duplicate") return;
+-                  if (outcome === "owner_mismatch") yield* Ref.set(held, false);
+-                  return yield* Effect.fail(new AttemptRejected(outcome));
++              chunkTexts: config.chunkTexts,
++            });
++            const produced =
++              config.publish === "optimistic"
++                ? chunks.pipe(
++                    Stream.tap((chunk) =>
++                      Ref.update(pending, (map) =>
++                        new Map(map).set(input.turnId, [
++                          ...(map.get(input.turnId) ?? []),
++                          { ...chunk, attemptId: input.attemptId },
++                        ]),
++                      ),
++                    ),
++                  )
++                : chunks;
++            const batches =
++              batchMs > 0
++                ? produced.pipe(Stream.groupedWithin(1_000_000, `${batchMs} millis`))
++                : produced.pipe(Stream.map((chunk) => [chunk]));
++            yield* batches.pipe(
++              Stream.runForEach((batch) =>
++                appendBatch({
++                  turnId: input.turnId,
++                  attemptId: input.attemptId,
++                  batch,
+@@ -147,0 +219,5 @@ export class Ownership extends Context.Service<
++            eventLog(config.eventsPath, {
++              processId: config.processId,
++              turnId: input.turnId,
++              attemptId: input.attemptId,
++            })({ kind: "finish", status: "completed" });
+@@ -154,0 +231,5 @@ export class Ownership extends Context.Service<
++                eventLog(config.eventsPath, {
++                  processId: config.processId,
++                  turnId: input.turnId,
++                  attemptId: input.attemptId,
++                })({ kind: "finish", status: "failed" });
+@@ -245 +325,0 @@ export class Ownership extends Context.Service<
+-          const text = yield* run(Db.turnText(turnId));
+@@ -246,0 +327,14 @@ export class Ownership extends Context.Service<
++          const committed = chunks.map((chunk) => ({
++            seq: chunk.seq,
++            attemptId: chunk.attempt_id,
++            text: chunk.text,
++          }));
++          // The negative control shows text before its commit so a crash can
++          // prove the harness detects lost visible text.
++          const uncommitted =
++            config.publish === "optimistic"
++              ? ((yield* Ref.get(pending)).get(turnId) ?? []).filter(
++                  (chunk) => chunk.seq > (committed.at(-1)?.seq ?? cursor),
++                )
++              : [];
++          const text = yield* run(Db.turnText(turnId));
+@@ -250,6 +344,2 @@ export class Ownership extends Context.Service<
+-            chunks: chunks.map((chunk) => ({
+-              seq: chunk.seq,
+-              attemptId: chunk.attempt_id,
+-              text: chunk.text,
+-            })),
+-            text,
++            chunks: [...committed, ...uncommitted],
++            text: text + uncommitted.map((chunk) => chunk.text).join(""),
+diff --git a/spikes/12-turn-ownership/provider.ts b/spikes/12-turn-ownership/provider.ts
+index 88cc3d9..d89248d 100644
+--- a/spikes/12-turn-ownership/provider.ts
++++ b/spikes/12-turn-ownership/provider.ts
+@@ -12,0 +13,8 @@ export const chunksFor = (attemptNumber: number) => [
++// Identical content for every benchmark reply, so policies and concurrency
++// levels are comparable character for character.
++export const fixedChunks = (count: number) =>
++  Array.from({ length: count }, (_, index) => {
++    const text = `chunk ${String(index + 1).padStart(2, "0")}`;
++    return index === count - 1 ? text : `${text} `;
++  });
++
+@@ -20,0 +29,4 @@ export interface ProviderOptions {
++  // The benchmark supplies its own fixed text so every reply has the same
++  // content. Without it the provider keeps the three attempt-numbered chunks
++  // the scenario asserts.
++  readonly chunkTexts?: ReadonlyArray<string>;
+@@ -23,2 +35,4 @@ export interface ProviderOptions {
+-export const scripted = (options: ProviderOptions) => {
+-  const log = (event: Record<string, unknown>) =>
++// One JSONL line per lifecycle event. The benchmark reads produced and commit
++// events back to count provider starts, chunks and write transactions.
++export const eventLog =
++  (eventsPath: string, base: Record<string, unknown>) => (event: Record<string, unknown>) =>
+@@ -26 +40 @@ export const scripted = (options: ProviderOptions) => {
+-      options.eventsPath,
++      eventsPath,
+@@ -29,3 +43 @@ export const scripted = (options: ProviderOptions) => {
+-        processId: options.processId,
+-        turnId: options.turnId,
+-        attemptId: options.attemptId,
++        ...base,
+@@ -34,0 +47,7 @@ export const scripted = (options: ProviderOptions) => {
++
++export const scripted = (options: ProviderOptions) => {
++  const log = eventLog(options.eventsPath, {
++    processId: options.processId,
++    turnId: options.turnId,
++    attemptId: options.attemptId,
++  });
+@@ -36 +55 @@ export const scripted = (options: ProviderOptions) => {
+-  return Stream.fromIterable(chunksFor(options.attemptNumber)).pipe(
++  return Stream.fromIterable(options.chunkTexts ?? chunksFor(options.attemptNumber)).pipe(
+diff --git a/spikes/12-turn-ownership/server.ts b/spikes/12-turn-ownership/server.ts
+index 326374e..a1b4441 100644
+--- a/spikes/12-turn-ownership/server.ts
++++ b/spikes/12-turn-ownership/server.ts
+@@ -10,0 +11 @@ import { Ownership } from "./ownership.ts";
++import { fixedChunks } from "./provider.ts";
+@@ -24,0 +26,5 @@ const leaseTtlMs = Number(arg("lease-ttl", "1200"));
++const pollMs = Number(arg("poll-ms", "50"));
++const batchMs = Number(arg("batch-ms", "0"));
++const publish = arg("publish", "committed") === "optimistic" ? "optimistic" : "committed";
++const chunkCount = Number(arg("chunks", "0"));
++const chunkTexts = chunkCount > 0 ? fixedChunks(chunkCount) : undefined;
+@@ -27,0 +34,7 @@ const processId = `${ownerId}/pid-${process.pid}`;
++// The benchmark reads this to bound memory per policy and concurrency level.
++let peakRssBytes = process.memoryUsage.rss();
++const rssTimer = setInterval(() => {
++  peakRssBytes = Math.max(peakRssBytes, process.memoryUsage.rss());
++}, 25);
++rssTimer.unref();
++
+@@ -38,0 +52,3 @@ const runtime = ManagedRuntime.make(
++    batchMs,
++    chunkTexts,
++    publish,
+@@ -89 +105,6 @@ const server = createServer(async (req, res) => {
+-      return json(res, 200, stats);
++      return json(res, 200, {
++        ...stats,
++        pid: process.pid,
++        rssBytes: process.memoryUsage.rss(),
++        peakRssBytes,
++      });
+@@ -143 +164 @@ const server = createServer(async (req, res) => {
+-          Schedule.spaced("50 millis"),
++          Schedule.spaced(`${pollMs} millis`),
