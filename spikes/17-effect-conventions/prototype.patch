@@ -1,0 +1,882 @@
+diff --git a/tests/unit/stop-reply/boundary.ts b/tests/unit/stop-reply/boundary.ts
+new file mode 100644
+index 0000000..26a9f80
+--- /dev/null
++++ b/tests/unit/stop-reply/boundary.ts
+@@ -0,0 +1,211 @@
++import { Context, Duration, Effect, Layer, Option, Ref, Schema, Stream } from "effect";
++
++/**
++ * The provider and persistence boundary shared by both implementations.
++ *
++ * The experiment keeps this file identical for both patterns: only the way the
++ * feature receives these services differs.
++ */
++
++export const TurnId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64));
++export type TurnId = typeof TurnId.Type;
++
++export const TurnStatus = Schema.Literals(["streaming", "stopped", "completed", "failed"]);
++export type TurnStatus = typeof TurnStatus.Type;
++
++export class Turn extends Schema.Class<Turn>("Turn")({
++  id: TurnId,
++  status: TurnStatus,
++  text: Schema.String,
++  /** `null` until Stop asks the provider, then the provider's answer. */
++  cancellationReachedProvider: Schema.NullOr(Schema.Boolean),
++}) {}
++
++export class StartInput extends Schema.Class<StartInput>("StartInput")({
++  turnId: TurnId,
++  prompt: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
++}) {}
++
++export class StopInput extends Schema.Class<StopInput>("StopInput")({
++  turnId: TurnId,
++}) {}
++
++export class StopResult extends Schema.Class<StopResult>("StopResult")({
++  turnId: TurnId,
++  text: Schema.String,
++  cancellationReachedProvider: Schema.Boolean,
++}) {}
++
++export class StartInputInvalid extends Schema.TaggedError<StartInputInvalid>()(
++  "StartInputInvalid",
++  {
++    message: Schema.String,
++  },
++) {}
++
++export class StopInputInvalid extends Schema.TaggedError<StopInputInvalid>()("StopInputInvalid", {
++  message: Schema.String,
++}) {}
++
++export class TurnNotFound extends Schema.TaggedError<TurnNotFound>()("TurnNotFound", {
++  turnId: TurnId,
++}) {}
++
++export class TurnAlreadyTerminal extends Schema.TaggedError<TurnAlreadyTerminal>()(
++  "TurnAlreadyTerminal",
++  {
++    turnId: TurnId,
++    status: TurnStatus,
++  },
++) {}
++
++export class ProviderStreamFailed extends Schema.TaggedError<ProviderStreamFailed>()(
++  "ProviderStreamFailed",
++  {
++    reason: Schema.String,
++  },
++) {}
++
++export class ProviderStopFailed extends Schema.TaggedError<ProviderStopFailed>()(
++  "ProviderStopFailed",
++  {
++    turnId: TurnId,
++    reason: Schema.String,
++  },
++) {}
++
++export type StartError = StartInputInvalid | ProviderStreamFailed;
++export type StopError = StopInputInvalid | TurnNotFound | TurnAlreadyTerminal | ProviderStopFailed;
++
++const decodeStartInput = Schema.decodeUnknownEffect(StartInput);
++const decodeStopInput = Schema.decodeUnknownEffect(StopInput);
++
++export const parseStartInput = (input: unknown) =>
++  decodeStartInput(input).pipe(
++    Effect.mapError((error) => new StartInputInvalid({ message: error.message })),
++  );
++
++export const parseStopInput = (input: unknown) =>
++  decodeStopInput(input).pipe(
++    Effect.mapError((error) => new StopInputInvalid({ message: error.message })),
++  );
++
++export interface ReplyProviderService {
++  readonly stream: (prompt: string) => Stream.Stream<string, ProviderStreamFailed>;
++  /** Asks the provider to cancel. Resolves `true` only when it acknowledged. */
++  readonly stop: (turnId: string) => Effect.Effect<boolean, ProviderStopFailed>;
++}
++
++export class ReplyProvider extends Context.Service<ReplyProvider, ReplyProviderService>()(
++  "@smartex/experiment/stop-reply/ReplyProvider",
++) {
++  static readonly scripted: Layer.Layer<ReplyProvider> = Layer.succeed(ReplyProvider, {
++    stream: (prompt) =>
++      Stream.fromIterable(["Message received. ", `You wrote: ${prompt}`]).pipe(
++        Stream.tap(() => Effect.sleep(Duration.millis(250))),
++      ),
++    stop: () => Effect.succeed(true),
++  });
++}
++
++export interface FakeProviderOptions {
++  readonly chunks?: ReadonlyArray<string>;
++  readonly chunkDelay?: Duration.Input;
++  readonly stopDelay?: Duration.Input;
++  readonly stopAcknowledged?: boolean;
++  readonly stopOutcome?: "typed-failure" | "defect";
++  readonly streamOutcome?: {
++    readonly afterChunks: number;
++    readonly kind: "typed-failure" | "defect";
++  };
++}
++
++export interface FakeProviderLog {
++  readonly streams: Array<string>;
++  readonly stops: Array<string>;
++  finalizers: number;
++}
++
++export interface FakeProvider {
++  readonly service: ReplyProviderService;
++  readonly layer: Layer.Layer<ReplyProvider>;
++  readonly log: FakeProviderLog;
++}
++
++export const fakeProvider = (options: FakeProviderOptions = {}): FakeProvider => {
++  const log: FakeProviderLog = { streams: [], stops: [], finalizers: 0 };
++  const chunkDelay = options.chunkDelay ?? Duration.millis(250);
++  const stopDelay = options.stopDelay ?? Duration.zero;
++  const service: ReplyProviderService = {
++    stream: (prompt) => {
++      log.streams.push(prompt);
++      const chunks = options.chunks ?? ["Message received. ", `You wrote: ${prompt}`];
++      const scripted = Stream.fromIterable(chunks).pipe(
++        Stream.tap(() => Effect.sleep(chunkDelay)),
++        Stream.ensuring(
++          Effect.sync(() => {
++            log.finalizers += 1;
++          }),
++        ),
++      );
++      const outcome = options.streamOutcome;
++      if (!outcome) return scripted;
++      const failure =
++        outcome.kind === "typed-failure"
++          ? Stream.fail(new ProviderStreamFailed({ reason: "scripted stream failure" }))
++          : Stream.die(new Error("scripted stream defect"));
++      return scripted.pipe(Stream.take(outcome.afterChunks), Stream.concat(failure));
++    },
++    stop: (turnId) => {
++      log.stops.push(turnId);
++      const attempt = Effect.sleep(stopDelay);
++      if (options.stopOutcome === "typed-failure")
++        return attempt.pipe(
++          Effect.andThen(
++            Effect.fail(new ProviderStopFailed({ turnId, reason: "scripted stop failure" })),
++          ),
++        );
++      if (options.stopOutcome === "defect")
++        return attempt.pipe(Effect.andThen(Effect.die(new Error("scripted stop defect"))));
++      return attempt.pipe(Effect.as(options.stopAcknowledged ?? true));
++    },
++  };
++  return { service, layer: Layer.succeed(ReplyProvider, service), log };
++};
++
++export interface TurnStoreService {
++  readonly create: (turn: Turn) => Effect.Effect<void>;
++  readonly get: (turnId: string) => Effect.Effect<Option.Option<Turn>>;
++  readonly update: (turnId: string, f: (turn: Turn) => Turn) => Effect.Effect<void>;
++}
++
++export class TurnStore extends Context.Service<TurnStore, TurnStoreService>()(
++  "@smartex/experiment/stop-reply/TurnStore",
++) {
++  static readonly memory: Layer.Layer<TurnStore> = Layer.effect(
++    TurnStore,
++    Effect.gen(function* () {
++      const turns = yield* Ref.make<ReadonlyMap<string, Turn>>(new Map());
++      return TurnStore.of({
++        create: (turn) => Ref.update(turns, (current) => new Map(current).set(turn.id, turn)),
++        get: (turnId) =>
++          Ref.get(turns).pipe(Effect.map((current) => Option.fromNullishOr(current.get(turnId)))),
++        update: (turnId, f) =>
++          Ref.update(turns, (current) => {
++            const turn = current.get(turnId);
++            return turn ? new Map(current).set(turnId, f(turn)) : current;
++          }),
++      });
++    }),
++  );
++}
++
++export interface StopSettingsValue {
++  /** How long Stop waits for the provider to acknowledge cancellation. */
++  readonly stopGrace: Duration.Duration;
++}
++
++export const StopSettings = Context.Reference<StopSettingsValue>(
++  "@smartex/experiment/stop-reply/StopSettings",
++  { defaultValue: () => ({ stopGrace: Duration.seconds(1) }) },
++);
+diff --git a/tests/unit/stop-reply/contract.ts b/tests/unit/stop-reply/contract.ts
+new file mode 100644
+index 0000000..d7e8565
+--- /dev/null
++++ b/tests/unit/stop-reply/contract.ts
+@@ -0,0 +1,347 @@
++import { assert, describe, it } from "@effect/vitest";
++import {
++  Cause,
++  Context,
++  Duration,
++  Effect,
++  Exit,
++  Fiber,
++  Logger,
++  Option,
++  Scope,
++  Tracer,
++} from "effect";
++import { TestClock } from "effect/testing";
++import {
++  type FakeProvider,
++  type StartError,
++  type StopError,
++  type StopResult,
++  type Turn,
++  fakeProvider,
++} from "./boundary.ts";
++
++/**
++ * The behaviour contract both implementations must satisfy. Every case runs
++ * against the same fake provider and the same in-memory turn store; only the
++ * harness that wires the feature differs.
++ */
++
++export const SYNTHETIC_PROMPT = "SYNTHETIC-PROMPT-MUST-NOT-BE-TRACED";
++
++export interface Harness {
++  readonly start: (input: unknown) => Effect.Effect<void, StartError>;
++  readonly stop: (input: unknown) => Effect.Effect<StopResult, StopError>;
++  readonly turn: (turnId: string) => Effect.Effect<Option.Option<Turn>>;
++  readonly dispose: Effect.Effect<void>;
++}
++
++export interface HarnessOverrides {
++  readonly stopGrace?: Duration.Duration;
++}
++
++export type HarnessFactory = (
++  fake: FakeProvider,
++  overrides?: HarnessOverrides,
++) => Effect.Effect<Harness, never, Scope.Scope>;
++
++const settledTurn = (app: Harness, turnId: string) =>
++  app.turn(turnId).pipe(Effect.map(Option.getOrThrow));
++
++const failureTag = <E extends { readonly _tag: string }>(exit: Exit.Exit<unknown, E>) =>
++  Option.getOrUndefined(Option.map(Exit.findErrorOption(exit), (error) => error._tag));
++
++const terminalStatus = (exit: Exit.Exit<unknown, StopError>) => {
++  const error = Option.getOrUndefined(Exit.findErrorOption(exit));
++  return error?._tag === "TurnAlreadyTerminal" ? error.status : undefined;
++};
++
++const interruptedOnly = (exit: Exit.Exit<unknown, unknown>) =>
++  Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
++
++interface CapturedSpan {
++  readonly name: string;
++  readonly attributes: Map<string, unknown>;
++}
++
++const capturingTracer = (spans: Array<CapturedSpan>): Tracer.Tracer =>
++  Tracer.make({
++    span: ({ name }) => {
++      const attributes = new Map<string, unknown>();
++      spans.push({ name, attributes });
++      return {
++        _tag: "Span",
++        name,
++        spanId: "span",
++        traceId: "trace",
++        parent: Option.none(),
++        annotations: Context.empty(),
++        status: { _tag: "Started", startTime: 0n },
++        attributes,
++        links: [],
++        sampled: true,
++        kind: "internal",
++        end: () => {},
++        attribute: (key, value) => attributes.set(key, value),
++        event: () => {},
++        addLinks: () => {},
++      };
++    },
++  });
++
++export const stopReplyContract = (label: string, harness: HarnessFactory) =>
++  describe(label, () => {
++    it.effect("stopping a streaming reply keeps its partial text and reports acknowledgement", () =>
++      Effect.gen(function* () {
++        const fake = fakeProvider();
++        const app = yield* harness(fake);
++        const reply = yield* Effect.forkChild(
++          app.start({ turnId: "turn-1", prompt: SYNTHETIC_PROMPT }),
++        );
++        yield* TestClock.adjust(250);
++        assert.strictEqual((yield* settledTurn(app, "turn-1")).text, "Message received. ");
++
++        const result = yield* app.stop({ turnId: "turn-1" });
++        assert.strictEqual(result.turnId, "turn-1");
++        assert.strictEqual(result.text, "Message received. ");
++        assert.isTrue(result.cancellationReachedProvider);
++
++        const turn = yield* settledTurn(app, "turn-1");
++        assert.strictEqual(turn.status, "stopped");
++        assert.strictEqual(turn.cancellationReachedProvider, true);
++        yield* TestClock.adjust(500);
++        assert.strictEqual((yield* settledTurn(app, "turn-1")).text, "Message received. ");
++        assert.deepStrictEqual(fake.log.stops, ["turn-1"]);
++        assert.strictEqual(fake.log.finalizers, 1);
++        assert.isTrue(interruptedOnly(yield* Fiber.await(reply)));
++      }),
++    );
++
++    it.effect(
++      "stopping a missing turn fails with TurnNotFound and never reaches the provider",
++      () =>
++        Effect.gen(function* () {
++          const fake = fakeProvider();
++          const app = yield* harness(fake);
++          const exit = yield* Effect.exit(app.stop({ turnId: "missing" }));
++          assert.strictEqual(failureTag(exit), "TurnNotFound");
++          assert.deepStrictEqual(fake.log.stops, []);
++        }),
++    );
++
++    it.effect("stopping a completed turn fails with TurnAlreadyTerminal", () =>
++      Effect.gen(function* () {
++        const fake = fakeProvider();
++        const app = yield* harness(fake);
++        const reply = yield* Effect.forkChild(
++          app.start({ turnId: "turn-1", prompt: SYNTHETIC_PROMPT }),
++        );
++        yield* TestClock.adjust(500);
++        assert.isTrue(Exit.isSuccess(yield* Fiber.await(reply)));
++        const completed = yield* settledTurn(app, "turn-1");
++        assert.strictEqual(completed.status, "completed");
++        assert.strictEqual(completed.text, `Message received. You wrote: ${SYNTHETIC_PROMPT}`);
++
++        const exit = yield* Effect.exit(app.stop({ turnId: "turn-1" }));
++        assert.strictEqual(failureTag(exit), "TurnAlreadyTerminal");
++        assert.strictEqual(terminalStatus(exit), "completed");
++        assert.deepStrictEqual(fake.log.stops, []);
++      }),
++    );
++
++    it.effect("a second Stop fails with TurnAlreadyTerminal and keeps the first result", () =>
++      Effect.gen(function* () {
++        const fake = fakeProvider();
++        const app = yield* harness(fake);
++        yield* Effect.forkChild(app.start({ turnId: "turn-1", prompt: SYNTHETIC_PROMPT }));
++        yield* TestClock.adjust(250);
++        assert.strictEqual((yield* app.stop({ turnId: "turn-1" })).text, "Message received. ");
++
++        const exit = yield* Effect.exit(app.stop({ turnId: "turn-1" }));
++        assert.strictEqual(failureTag(exit), "TurnAlreadyTerminal");
++        assert.strictEqual(terminalStatus(exit), "stopped");
++        assert.strictEqual((yield* settledTurn(app, "turn-1")).text, "Message received. ");
++        assert.deepStrictEqual(fake.log.stops, ["turn-1"]);
++      }),
++    );
++
++    it.effect("interrupting Stop after it interrupted the reply leaves a stopped turn", () =>
++      Effect.gen(function* () {
++        const fake = fakeProvider({ stopDelay: Duration.millis(2000) });
++        const app = yield* harness(fake);
++        yield* Effect.forkChild(app.start({ turnId: "turn-1", prompt: SYNTHETIC_PROMPT }));
++        yield* TestClock.adjust(250);
++
++        const stopping = yield* Effect.forkChild(app.stop({ turnId: "turn-1" }));
++        yield* Effect.yieldNow;
++        assert.deepStrictEqual(fake.log.stops, ["turn-1"]);
++        yield* Fiber.interrupt(stopping);
++
++        const turn = yield* settledTurn(app, "turn-1");
++        assert.strictEqual(turn.status, "stopped");
++        assert.strictEqual(turn.text, "Message received. ");
++        assert.strictEqual(turn.cancellationReachedProvider, false);
++        assert.strictEqual(fake.log.finalizers, 1);
++        const exit = yield* Effect.exit(app.stop({ turnId: "turn-1" }));
++        assert.strictEqual(failureTag(exit), "TurnAlreadyTerminal");
++      }),
++    );
++
++    it.effect("a typed provider stop failure keeps the stopped text and stays typed", () =>
++      Effect.gen(function* () {
++        const fake = fakeProvider({ stopOutcome: "typed-failure" });
++        const app = yield* harness(fake);
++        yield* Effect.forkChild(app.start({ turnId: "turn-1", prompt: SYNTHETIC_PROMPT }));
++        yield* TestClock.adjust(250);
++
++        const exit = yield* Effect.exit(app.stop({ turnId: "turn-1" }));
++        assert.strictEqual(failureTag(exit), "ProviderStopFailed");
++        const turn = yield* settledTurn(app, "turn-1");
++        assert.strictEqual(turn.status, "stopped");
++        assert.strictEqual(turn.text, "Message received. ");
++        assert.strictEqual(turn.cancellationReachedProvider, false);
++      }),
++    );
++
++    it.effect("a provider defect escapes as a defect and still leaves the stopped text", () =>
++      Effect.gen(function* () {
++        const fake = fakeProvider({ stopOutcome: "defect" });
++        const app = yield* harness(fake);
++        yield* Effect.forkChild(app.start({ turnId: "turn-1", prompt: SYNTHETIC_PROMPT }));
++        yield* TestClock.adjust(250);
++
++        const exit = yield* Effect.exit(app.stop({ turnId: "turn-1" }));
++        assert.isTrue(Exit.isFailure(exit) && Cause.hasDies(exit.cause));
++        assert.isTrue(Option.isNone(Exit.findErrorOption(exit)));
++        const turn = yield* settledTurn(app, "turn-1");
++        assert.strictEqual(turn.status, "stopped");
++        assert.strictEqual(turn.text, "Message received. ");
++      }),
++    );
++
++    it.effect("Stop rejects input at the schema boundary before looking up the turn", () =>
++      Effect.gen(function* () {
++        const fake = fakeProvider();
++        const app = yield* harness(fake);
++        const exit = yield* Effect.exit(app.stop({ turnId: 42 }));
++        assert.strictEqual(failureTag(exit), "StopInputInvalid");
++        assert.deepStrictEqual(fake.log.stops, []);
++      }),
++    );
++
++    it.effect("a provider that misses the grace period reports cancellation not reached", () =>
++      Effect.gen(function* () {
++        const fake = fakeProvider({ stopDelay: Duration.millis(2000) });
++        const app = yield* harness(fake);
++        yield* Effect.forkChild(app.start({ turnId: "turn-1", prompt: SYNTHETIC_PROMPT }));
++        yield* TestClock.adjust(250);
++
++        const stopping = yield* Effect.forkChild(app.stop({ turnId: "turn-1" }));
++        yield* TestClock.adjust(1000);
++        const result = yield* Fiber.join(stopping);
++        assert.isFalse(result.cancellationReachedProvider);
++        assert.strictEqual(result.text, "Message received. ");
++        assert.strictEqual((yield* settledTurn(app, "turn-1")).status, "stopped");
++        assert.deepStrictEqual(fake.log.stops, ["turn-1"]);
++      }),
++    );
++
++    it.effect("a configured grace period replaces the default", () =>
++      Effect.gen(function* () {
++        const fake = fakeProvider({ stopDelay: Duration.millis(500) });
++        const app = yield* harness(fake, { stopGrace: Duration.millis(100) });
++        yield* Effect.forkChild(app.start({ turnId: "turn-1", prompt: SYNTHETIC_PROMPT }));
++        yield* TestClock.adjust(250);
++
++        const stopping = yield* Effect.forkChild(app.stop({ turnId: "turn-1" }));
++        yield* TestClock.adjust(100);
++        const result = yield* Fiber.join(stopping);
++        assert.isFalse(result.cancellationReachedProvider);
++        assert.strictEqual((yield* settledTurn(app, "turn-1")).status, "stopped");
++      }),
++    );
++
++    it.effect("closing the application interrupts a running reply and keeps its text", () =>
++      Effect.gen(function* () {
++        const fake = fakeProvider();
++        const app = yield* harness(fake);
++        const reply = yield* Effect.forkChild(
++          app.start({ turnId: "turn-1", prompt: SYNTHETIC_PROMPT }),
++        );
++        yield* TestClock.adjust(250);
++        yield* app.dispose;
++        assert.isTrue(interruptedOnly(yield* Fiber.await(reply)));
++        const turn = yield* settledTurn(app, "turn-1");
++        assert.strictEqual(turn.status, "stopped");
++        assert.strictEqual(turn.text, "Message received. ");
++        assert.strictEqual(fake.log.finalizers, 1);
++      }),
++    );
++
++    it.effect("a typed stream failure marks the turn failed and keeps delivered text", () =>
++      Effect.gen(function* () {
++        const fake = fakeProvider({ streamOutcome: { afterChunks: 1, kind: "typed-failure" } });
++        const app = yield* harness(fake);
++        const reply = yield* Effect.forkChild(
++          app.start({ turnId: "turn-1", prompt: SYNTHETIC_PROMPT }),
++        );
++        yield* TestClock.adjust(250);
++        const exit = yield* Fiber.await(reply);
++        assert.strictEqual(
++          failureTag(exit as Exit.Exit<unknown, StartError>),
++          "ProviderStreamFailed",
++        );
++        const turn = yield* settledTurn(app, "turn-1");
++        assert.strictEqual(turn.status, "failed");
++        assert.strictEqual(turn.text, "Message received. ");
++      }),
++    );
++
++    it.effect("a stream defect escapes and does not pretend the turn finished", () =>
++      Effect.gen(function* () {
++        const fake = fakeProvider({ streamOutcome: { afterChunks: 1, kind: "defect" } });
++        const app = yield* harness(fake);
++        const reply = yield* Effect.forkChild(
++          app.start({ turnId: "turn-1", prompt: SYNTHETIC_PROMPT }),
++        );
++        yield* TestClock.adjust(250);
++        const exit = yield* Fiber.await(reply);
++        assert.isTrue(Exit.isFailure(exit) && Cause.hasDies(exit.cause));
++        assert.isTrue(Option.isNone(Exit.findErrorOption(exit)));
++        assert.strictEqual((yield* settledTurn(app, "turn-1")).status, "streaming");
++      }),
++    );
++
++    it.effect("Stop opens a named span that carries no prompt text", () =>
++      Effect.gen(function* () {
++        const fake = fakeProvider();
++        const app = yield* harness(fake);
++        const spans: Array<CapturedSpan> = [];
++        yield* Effect.forkChild(app.start({ turnId: "turn-1", prompt: SYNTHETIC_PROMPT }));
++        yield* TestClock.adjust(250);
++        yield* app
++          .stop({ turnId: "turn-1" })
++          .pipe(Effect.provideService(Tracer.Tracer, capturingTracer(spans)));
++        assert.isTrue(spans.some((span) => span.name.endsWith(".stop")));
++        for (const span of spans)
++          for (const value of span.attributes.values())
++            assert.isFalse(JSON.stringify(value).includes(SYNTHETIC_PROMPT));
++      }),
++    );
++
++    it.effect("Stop logs the turn id and never the prompt text", () =>
++      Effect.gen(function* () {
++        const fake = fakeProvider();
++        const app = yield* harness(fake);
++        const lines: Array<string> = [];
++        const collector = Logger.make<ReadonlyArray<unknown>, void>(({ message }) =>
++          lines.push(message.map((part) => String(part)).join(" ")),
++        );
++        yield* Effect.forkChild(app.start({ turnId: "turn-1", prompt: SYNTHETIC_PROMPT }));
++        yield* TestClock.adjust(250);
++        yield* app.stop({ turnId: "turn-1" }).pipe(Effect.withLogger(collector));
++        assert.isTrue(lines.some((line) => line.includes("turn-1")));
++        assert.isFalse(lines.some((line) => line.includes(SYNTHETIC_PROMPT)));
++      }),
++    );
++  });
+diff --git a/tests/unit/stop-reply/explicit.test.ts b/tests/unit/stop-reply/explicit.test.ts
+new file mode 100644
+index 0000000..e40f64b
+--- /dev/null
++++ b/tests/unit/stop-reply/explicit.test.ts
+@@ -0,0 +1,23 @@
++import { Context, Effect, FiberMap, Layer, Scope } from "effect";
++import { type FakeProvider, ReplyProvider, StopSettings, TurnStore } from "./boundary.ts";
++import { type Harness, type HarnessOverrides, stopReplyContract } from "./contract.ts";
++import { makeTurnReplies } from "./explicit.ts";
++
++const harness = (
++  fake: FakeProvider,
++  overrides: HarnessOverrides = {},
++): Effect.Effect<Harness, never, Scope.Scope> =>
++  Effect.gen(function* () {
++    const context = yield* Layer.build(Layer.merge(TurnStore.memory, fake.layer));
++    const turns = Context.get(context, TurnStore);
++    const running = yield* FiberMap.make<string>();
++    const replies = makeTurnReplies({
++      turns,
++      provider: Context.get(context, ReplyProvider),
++      settings: { ...StopSettings.defaultValue(), ...overrides },
++      running,
++    });
++    return { ...replies, turn: turns.get, dispose: FiberMap.clear(running) };
++  });
++
++stopReplyContract("Effect.fn with explicit dependencies", harness);
+diff --git a/tests/unit/stop-reply/explicit.ts b/tests/unit/stop-reply/explicit.ts
+new file mode 100644
+index 0000000..c5ba557
+--- /dev/null
++++ b/tests/unit/stop-reply/explicit.ts
+@@ -0,0 +1,80 @@
++import { Effect, Fiber, FiberMap, Option, Stream } from "effect";
++import {
++  type ReplyProviderService,
++  StopResult,
++  type StopSettingsValue,
++  Turn,
++  TurnAlreadyTerminal,
++  TurnNotFound,
++  type TurnStoreService,
++  type TurnStatus,
++  parseStartInput,
++  parseStopInput,
++} from "./boundary.ts";
++
++/**
++ * Pattern A: plain `Effect.fn` operations that receive every dependency as an
++ * argument. There is no feature service and no feature layer; the composition
++ * root builds the values and owns the running-reply registry.
++ */
++
++export interface TurnRepliesDeps {
++  readonly turns: TurnStoreService;
++  readonly provider: ReplyProviderService;
++  readonly settings: StopSettingsValue;
++  readonly running: FiberMap.FiberMap<string>;
++}
++
++export const makeTurnReplies = (deps: TurnRepliesDeps) => {
++  const finish = (turnId: string, status: TurnStatus) =>
++    deps.turns.update(turnId, (turn) => new Turn({ ...turn, status }));
++
++  const start = Effect.fn("turnReplies.start")(function* (input: unknown) {
++    const { turnId, prompt } = yield* parseStartInput(input);
++    yield* FiberMap.set(deps.running, turnId, yield* Effect.fiber);
++    yield* deps.turns.create(
++      new Turn({ id: turnId, status: "streaming", text: "", cancellationReachedProvider: null }),
++    );
++    yield* deps.provider.stream(prompt).pipe(
++      Stream.runForEach((delta) =>
++        deps.turns.update(turnId, (turn) => new Turn({ ...turn, text: turn.text + delta })),
++      ),
++      Effect.catchTag("ProviderStreamFailed", (error) =>
++        finish(turnId, "failed").pipe(Effect.andThen(Effect.fail(error))),
++      ),
++      Effect.onInterrupt(() => finish(turnId, "stopped")),
++    );
++    yield* finish(turnId, "completed");
++  });
++
++  const stop = Effect.fn("turnReplies.stop")(function* (input: unknown) {
++    const { turnId } = yield* parseStopInput(input);
++    const existing = yield* deps.turns.get(turnId);
++    if (Option.isNone(existing)) return yield* new TurnNotFound({ turnId });
++    const turn = existing.value;
++    if (turn.status !== "streaming")
++      return yield* new TurnAlreadyTerminal({ turnId, status: turn.status });
++    yield* deps.turns.update(
++      turnId,
++      (current) => new Turn({ ...current, cancellationReachedProvider: false }),
++    );
++    const fiber = yield* FiberMap.get(deps.running, turnId);
++    if (Option.isSome(fiber)) yield* Fiber.interrupt(fiber.value);
++    const acknowledged = yield* deps.provider
++      .stop(turnId)
++      .pipe(
++        Effect.timeoutOption(deps.settings.stopGrace),
++        Effect.map(Option.getOrElse(() => false)),
++      );
++    yield* deps.turns.update(
++      turnId,
++      (current) => new Turn({ ...current, cancellationReachedProvider: acknowledged }),
++    );
++    const settled = yield* deps.turns.get(turnId);
++    const text = Option.isSome(settled) ? settled.value.text : turn.text;
++    yield* Effect.logInfo("Reply stopped", turnId);
++    return new StopResult({ turnId, text, cancellationReachedProvider: acknowledged });
++  });
++
++  return { start, stop };
++};
+diff --git a/tests/unit/stop-reply/inference.ts b/tests/unit/stop-reply/inference.ts
+new file mode 100644
+index 0000000..f9cd49b
+--- /dev/null
++++ b/tests/unit/stop-reply/inference.ts
+@@ -0,0 +1,49 @@
++import { type Effect, type Layer } from "effect";
++import { type ReplyProvider, type StartError, type StopError, type TurnStore } from "./boundary.ts";
++import { makeTurnReplies } from "./explicit.ts";
++import { TurnReplies } from "./service.ts";
++
++/**
++ * Compile-time measurements for REPORT.md. A violated assertion fails
++ * `tsc --noEmit`; nothing here runs.
++ */
++
++type Equal<A, B> =
++  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
++type Assert<T extends true> = T;
++type OperationError<F> = F extends (input: unknown) => Effect.Effect<unknown, infer E, unknown>
++  ? E
++  : never;
++
++type ExplicitReplies = ReturnType<typeof makeTurnReplies>;
++
++/** Pattern A: the stop error union is inferred from the body, not annotated. */
++export type ExplicitStopErrorIsExact = Assert<
++  Equal<OperationError<ExplicitReplies["stop"]>, StopError>
++>;
++/** Pattern A: the same holds for start. */
++export type ExplicitStartErrorIsExact = Assert<
++  Equal<OperationError<ExplicitReplies["start"]>, StartError>
++>;
++/** Pattern A: the factory is a plain function, not an Effect. */
++export type ExplicitFactoryIsPlain = Assert<
++  Equal<
++    ReturnType<typeof makeTurnReplies> extends Effect.Effect<unknown, unknown, unknown>
++      ? true
++      : false,
++    false
++  >
++>;
++
++/** Pattern B: layer requirements are inferred from the yielded services. */
++export type ServiceLayerRequirements = Assert<
++  Equal<Layer.Services<typeof TurnReplies.layerNoDeps>, TurnStore | ReplyProvider>
++>;
++/** Pattern B: the settings reference has a default, so it is not a requirement. */
++export type ServiceLayerNeedsNothing = Assert<
++  Equal<Layer.Services<typeof TurnReplies.layer>, never>
++>;
++/** Pattern B: composed layer output is the feature service. */
++export type ServiceLayerOutput = Assert<
++  Equal<Layer.Success<typeof TurnReplies.layer>, TurnReplies>
++>;
+diff --git a/tests/unit/stop-reply/service.test.ts b/tests/unit/stop-reply/service.test.ts
+new file mode 100644
+index 0000000..d7c4bf1
+--- /dev/null
++++ b/tests/unit/stop-reply/service.test.ts
+@@ -0,0 +1,30 @@
++import { Context, Effect, Exit, Layer, Scope } from "effect";
++import { type FakeProvider, StopSettings, TurnStore } from "./boundary.ts";
++import { type Harness, type HarnessOverrides, stopReplyContract } from "./contract.ts";
++import { TurnReplies } from "./service.ts";
++
++const harness = (
++  fake: FakeProvider,
++  overrides: HarnessOverrides = {},
++): Effect.Effect<Harness, never, Scope.Scope> =>
++  Effect.gen(function* () {
++    const scope = yield* Scope.make();
++    yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
++    const context = yield* Layer.buildWithScope(
++      TurnReplies.layerNoDeps.pipe(
++        Layer.provideMerge(TurnStore.memory),
++        Layer.provide(fake.layer),
++        Layer.provide(
++          Layer.succeed(StopSettings, { ...StopSettings.defaultValue(), ...overrides }),
++        ),
++      ),
++      scope,
++    );
++    return {
++      ...Context.get(context, TurnReplies),
++      turn: Context.get(context, TurnStore).get,
++      dispose: Scope.close(scope, Exit.void),
++    };
++  });
++
++stopReplyContract("Context.Service with Layer composition", harness);
+diff --git a/tests/unit/stop-reply/service.ts b/tests/unit/stop-reply/service.ts
+new file mode 100644
+index 0000000..62be749
+--- /dev/null
++++ b/tests/unit/stop-reply/service.ts
+@@ -0,0 +1,100 @@
++import { Context, Effect, Fiber, FiberMap, Layer, Option, Stream } from "effect";
++import {
++  ReplyProvider,
++  type StartError,
++  StopResult,
++  type StopError,
++  StopSettings,
++  Turn,
++  TurnAlreadyTerminal,
++  TurnNotFound,
++  TurnStore,
++  type TurnStatus,
++  parseStartInput,
++  parseStopInput,
++} from "./boundary.ts";
++
++/**
++ * Pattern B: the feature is a `Context.Service` whose layer resolves the
++ * provider, store, settings and the running-reply registry. Callers only see
++ * the operation surface; the layer scope owns the registry.
++ */
++
++export class TurnReplies extends Context.Service<
++  TurnReplies,
++  {
++    readonly start: (input: unknown) => Effect.Effect<void, StartError>;
++    readonly stop: (input: unknown) => Effect.Effect<StopResult, StopError>;
++  }
++>()("@smartex/experiment/stop-reply/TurnReplies") {
++  static readonly layerNoDeps: Layer.Layer<TurnReplies, never, TurnStore | ReplyProvider> =
++    Layer.effect(
++      TurnReplies,
++      Effect.gen(function* () {
++        const turns = yield* TurnStore;
++        const provider = yield* ReplyProvider;
++        const { stopGrace } = yield* StopSettings;
++        const running = yield* FiberMap.make<string>();
++
++        const finish = (turnId: string, status: TurnStatus) =>
++          turns.update(turnId, (turn) => new Turn({ ...turn, status }));
++
++        const start = Effect.fn("TurnReplies.start")(function* (input: unknown) {
++          const { turnId, prompt } = yield* parseStartInput(input);
++          yield* FiberMap.set(running, turnId, yield* Effect.fiber);
++          yield* turns.create(
++            new Turn({
++              id: turnId,
++              status: "streaming",
++              text: "",
++              cancellationReachedProvider: null,
++            }),
++          );
++          yield* provider.stream(prompt).pipe(
++            Stream.runForEach((delta) =>
++              turns.update(turnId, (turn) => new Turn({ ...turn, text: turn.text + delta })),
++            ),
++            Effect.catchTag("ProviderStreamFailed", (error) =>
++              finish(turnId, "failed").pipe(Effect.andThen(Effect.fail(error))),
++            ),
++            Effect.onInterrupt(() => finish(turnId, "stopped")),
++          );
++          yield* finish(turnId, "completed");
++        });
++
++        const stop = Effect.fn("TurnReplies.stop")(function* (input: unknown) {
++          const { turnId } = yield* parseStopInput(input);
++          const existing = yield* turns.get(turnId);
++          if (Option.isNone(existing)) return yield* new TurnNotFound({ turnId });
++          const turn = existing.value;
++          if (turn.status !== "streaming")
++            return yield* new TurnAlreadyTerminal({ turnId, status: turn.status });
++          yield* turns.update(
++            turnId,
++            (current) => new Turn({ ...current, cancellationReachedProvider: false }),
++          );
++          const fiber = yield* FiberMap.get(running, turnId);
++          if (Option.isSome(fiber)) yield* Fiber.interrupt(fiber.value);
++          const acknowledged = yield* provider
++            .stop(turnId)
++            .pipe(Effect.timeoutOption(stopGrace), Effect.map(Option.getOrElse(() => false)));
++          yield* turns.update(
++            turnId,
++            (current) => new Turn({ ...current, cancellationReachedProvider: acknowledged }),
++          );
++          const settled = yield* turns.get(turnId);
++          const text = Option.isSome(settled) ? settled.value.text : turn.text;
++          yield* Effect.logInfo("Reply stopped", turnId);
++          return new StopResult({ turnId, text, cancellationReachedProvider: acknowledged });
++        });
++
++        return TurnReplies.of({ start, stop });
++      }),
++    );
++
++  /** Runnable wiring: the scripted provider stands in for the real one. */
++  static readonly layer: Layer.Layer<TurnReplies> = this.layerNoDeps.pipe(
++    Layer.provide(TurnStore.memory),
++    Layer.provide(ReplyProvider.scripted),
++  );
++}

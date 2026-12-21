@@ -1,0 +1,2198 @@
+diff --git a/spikes/12-turn-ownership/database.ts b/spikes/12-turn-ownership/database.ts
+new file mode 100644
+index 0000000..8a7d1e7
+--- /dev/null
++++ b/spikes/12-turn-ownership/database.ts
+@@ -0,0 +1,531 @@
++// PostgreSQL state for the ownership spike. Every write that matters is fenced
++// by the same transaction's view of `owner_lease`, so a server that only thinks
++// it owns the turn cannot commit. Attempt rows are the independent count of
++// inference starts; chunks are the only text that survives a crash.
++import { Migrator, SqlClient } from "effect/sql";
++import { Effect } from "effect";
++import { database } from "../../packages/database/src/index.ts";
++import {
++  canRetry,
++  type AppendOutcome,
++  type AttemptStatus,
++  type History,
++  type MessageInput,
++  type Stats,
++  type TurnStatus,
++  type TurnView,
++} from "./domain.ts";
++
++export { database };
++export type SqlError = import("effect/sql").SqlError.SqlError;
++
++export const migrate = Migrator.make({})({
++  loader: Migrator.fromRecord({
++    "001_ownership": Effect.gen(function* () {
++      const sql = yield* SqlClient.SqlClient;
++      yield* sql`CREATE TABLE messages (
++        id text PRIMARY KEY,
++        conversation_id text NOT NULL,
++        text text NOT NULL,
++        created_at timestamptz NOT NULL DEFAULT now()
++      )`;
++      yield* sql`CREATE TABLE turns (
++        id text PRIMARY KEY,
++        message_id text NOT NULL REFERENCES messages(id),
++        supersedes text REFERENCES turns(id),
++        status text NOT NULL CHECK (status IN ('running', 'completed', 'stopped', 'failed', 'interrupted')),
++        owner_id text NOT NULL,
++        chunk_delay_ms integer NOT NULL DEFAULT 250,
++        created_at timestamptz NOT NULL DEFAULT now(),
++        updated_at timestamptz NOT NULL DEFAULT now()
++      )`;
++      yield* sql`CREATE INDEX turns_message ON turns (message_id, created_at)`;
++      yield* sql`CREATE TABLE attempts (
++        id text PRIMARY KEY,
++        turn_id text NOT NULL REFERENCES turns(id),
++        status text NOT NULL CHECK (status IN ('started', 'completed', 'stopped', 'failed', 'interrupted')),
++        process_id text NOT NULL,
++        started_at timestamptz NOT NULL DEFAULT now(),
++        ended_at timestamptz
++      )`;
++      yield* sql`CREATE INDEX attempts_turn ON attempts (turn_id, started_at)`;
++      yield* sql`CREATE TABLE chunks (
++        turn_id text NOT NULL REFERENCES turns(id),
++        attempt_id text NOT NULL REFERENCES attempts(id),
++        seq integer NOT NULL,
++        text text NOT NULL,
++        committed_at timestamptz NOT NULL DEFAULT now(),
++        PRIMARY KEY (turn_id, seq)
++      )`;
++      yield* sql`CREATE TABLE guard_events (
++        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++        turn_id text NOT NULL,
++        attempt_id text,
++        kind text NOT NULL,
++        seq integer,
++        at timestamptz NOT NULL DEFAULT now()
++      )`;
++      yield* sql`CREATE TABLE owner_lease (
++        singleton integer PRIMARY KEY CHECK (singleton = 1),
++        owner_id text NOT NULL,
++        expires_at timestamptz NOT NULL
++      )`;
++    }),
++  }),
++});
++
++interface TurnRow {
++  readonly id: string;
++  readonly message_id: string;
++  readonly status: TurnStatus;
++  readonly owner_id: string;
++  readonly supersedes: string | null;
++  readonly chunk_delay_ms: number;
++  readonly created_at: string;
++}
++
++interface AttemptRow {
++  readonly id: string;
++  readonly turn_id: string;
++  readonly status: AttemptStatus;
++  readonly process_id: string;
++  readonly started_at: string;
++  readonly ended_at: string | null;
++}
++
++interface ChunkRow {
++  readonly turn_id: string;
++  readonly attempt_id: string;
++  readonly seq: number;
++  readonly text: string;
++  readonly committed_at: string;
++}
++
++const leaseOwner = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
++  const rows = yield* sql<{ owner_id: string }>`
++    SELECT owner_id FROM owner_lease WHERE singleton = 1 AND expires_at > now()
++  `;
++  return rows[0]?.owner_id;
++});
++
++const guard = Effect.fnUntraced(function* (
++  sql: SqlClient.SqlClient,
++  event: { turnId: string; attemptId?: string; kind: AppendOutcome | string; seq?: number },
++) {
++  yield* sql`INSERT INTO guard_events (turn_id, attempt_id, kind, seq)
++    VALUES (${event.turnId}, ${event.attemptId ?? null}, ${event.kind}, ${event.seq ?? null})`;
++});
++
++const latestAttempt = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, turnId: string) {
++  const rows = yield* sql<{ id: string }>`
++    SELECT id FROM attempts WHERE turn_id = ${turnId} ORDER BY started_at DESC, id DESC LIMIT 1
++  `;
++  return rows[0]?.id;
++});
++
++export const acquireLease = Effect.fn("Db.acquireLease")(function* (
++  ownerId: string,
++  ttlMs: number,
++) {
++  const sql = yield* SqlClient.SqlClient;
++  const rows = yield* sql<{ owner_id: string }>`
++    INSERT INTO owner_lease (singleton, owner_id, expires_at)
++    VALUES (1, ${ownerId}, now() + ${ttlMs} * interval '1 millisecond')
++    ON CONFLICT (singleton) DO UPDATE
++      SET owner_id = EXCLUDED.owner_id, expires_at = EXCLUDED.expires_at
++      WHERE owner_lease.expires_at <= now() OR owner_lease.owner_id = EXCLUDED.owner_id
++    RETURNING owner_id
++  `;
++  return rows[0]?.owner_id === ownerId;
++});
++
++export const renewLease = Effect.fn("Db.renewLease")(function* (ownerId: string, ttlMs: number) {
++  const sql = yield* SqlClient.SqlClient;
++  const rows = yield* sql<{ owner_id: string }>`
++    UPDATE owner_lease SET expires_at = now() + ${ttlMs} * interval '1 millisecond'
++    WHERE singleton = 1 AND owner_id = ${ownerId} AND expires_at > now()
++    RETURNING owner_id
++  `;
++  return rows[0]?.owner_id === ownerId;
++});
++
++export const releaseLease = Effect.fn("Db.releaseLease")(function* (ownerId: string) {
++  const sql = yield* SqlClient.SqlClient;
++  yield* sql`UPDATE owner_lease SET expires_at = now() WHERE singleton = 1 AND owner_id = ${ownerId}`;
++});
++
++export const forceExpireLease = Effect.fn("Db.forceExpireLease")(function* (ownerId: string) {
++  const sql = yield* SqlClient.SqlClient;
++  yield* sql`UPDATE owner_lease SET expires_at = now() - interval '1 second'
++    WHERE singleton = 1 AND owner_id = ${ownerId}`;
++});
++
++export const leaseInfo = Effect.fn("Db.leaseInfo")(function* () {
++  const sql = yield* SqlClient.SqlClient;
++  const rows = yield* sql<{ owner_id: string; expires_at: string }>`
++    SELECT owner_id, expires_at::text AS expires_at FROM owner_lease WHERE singleton = 1
++  `;
++  return rows[0] ?? null;
++});
++
++// Only a server that holds the lease may retire another owner's running work.
++// The same owner re-acquiring its lease does not interrupt its own turns.
++export const reconcile = Effect.fn("Db.reconcile")(function* (ownerId: string) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      const lost = yield* sql<{ id: string }>`
++        SELECT id FROM turns WHERE status = 'running' AND owner_id IS DISTINCT FROM ${ownerId} FOR UPDATE
++      `;
++      if (lost.length === 0) return { turns: 0, attempts: 0 };
++      const ids = lost.map((row) => row.id);
++      const interrupted = yield* sql<{ id: string }>`
++        UPDATE attempts SET status = 'interrupted', ended_at = now()
++        WHERE status = 'started' AND turn_id IN (${sql.in(ids)})
++        RETURNING id
++      `;
++      yield* sql`UPDATE turns SET status = 'interrupted', updated_at = now()
++        WHERE id IN (${sql.in(ids)})`;
++      return { turns: lost.length, attempts: interrupted.length };
++    }),
++  );
++});
++
++export type AcceptResult =
++  | { readonly kind: "not_owner" }
++  | {
++      readonly kind: "accepted" | "existing";
++      readonly messageId: string;
++      readonly turnId: string;
++      readonly attemptId: string;
++      readonly status: TurnStatus;
++    };
++
++export const acceptMessage = Effect.fn("Db.acceptMessage")(function* (
++  input: MessageInput,
++  ownerId: string,
++  processId: string,
++) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      if ((yield* leaseOwner(sql)) !== ownerId) return { kind: "not_owner" } as const;
++      yield* sql`INSERT INTO messages (id, conversation_id, text)
++        VALUES (${input.messageId}, ${input.conversationId}, ${input.text})
++        ON CONFLICT (id) DO NOTHING`;
++      const existing = yield* sql<TurnRow>`
++        SELECT id, message_id, status, owner_id, supersedes, chunk_delay_ms, created_at::text AS created_at
++        FROM turns WHERE message_id = ${input.messageId}
++        ORDER BY created_at DESC, id DESC LIMIT 1
++      `;
++      if (existing[0]) {
++        const attemptId = yield* latestAttempt(sql, existing[0].id);
++        return {
++          kind: "existing",
++          messageId: input.messageId,
++          turnId: existing[0].id,
++          attemptId: attemptId ?? "",
++          status: existing[0].status,
++        } as const;
++      }
++      const turnId = crypto.randomUUID();
++      const attemptId = crypto.randomUUID();
++      yield* sql`INSERT INTO turns (id, message_id, status, owner_id, chunk_delay_ms)
++        VALUES (${turnId}, ${input.messageId}, 'running', ${ownerId}, ${input.chunkDelayMs ?? 250})`;
++      yield* sql`INSERT INTO attempts (id, turn_id, status, process_id)
++        VALUES (${attemptId}, ${turnId}, 'started', ${processId})`;
++      return {
++        kind: "accepted",
++        messageId: input.messageId,
++        turnId,
++        attemptId,
++        status: "running",
++      } as const;
++    }),
++  );
++});
++
++export type StartResult =
++  | { readonly kind: "not_owner" }
++  | { readonly kind: "not_found" }
++  | { readonly kind: "invalid"; readonly status: TurnStatus }
++  | {
++      readonly kind: "started";
++      readonly turnId: string;
++      readonly attemptId: string;
++      readonly attemptNumber: number;
++      readonly chunkDelayMs: number;
++    };
++
++// Retry continues one turn with a new attempt and keeps committed text.
++// Regenerate opens a new turn for the same message and leaves the old one alone.
++export const startAttempt = Effect.fn("Db.startAttempt")(function* (
++  turnId: string,
++  ownerId: string,
++  processId: string,
++  mode: "retry" | "regenerate",
++) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      if ((yield* leaseOwner(sql)) !== ownerId) return { kind: "not_owner" } as const;
++      const turns = yield* sql<TurnRow>`
++        SELECT id, message_id, status, owner_id, supersedes, chunk_delay_ms, created_at::text AS created_at
++        FROM turns WHERE id = ${turnId} FOR UPDATE
++      `;
++      const turn = turns[0];
++      if (!turn) return { kind: "not_found" } as const;
++      if (mode === "retry" && !canRetry(turn.status))
++        return { kind: "invalid", status: turn.status } as const;
++      if (mode === "regenerate" && turn.status !== "completed")
++        return { kind: "invalid", status: turn.status } as const;
++      const attemptId = crypto.randomUUID();
++      if (mode === "retry") {
++        const started = yield* sql<{ id: string }>`
++          SELECT id FROM attempts WHERE turn_id = ${turnId} AND status = 'started'
++        `;
++        if (started[0]) return { kind: "invalid", status: turn.status } as const;
++        yield* sql`UPDATE turns SET status = 'running', owner_id = ${ownerId}, updated_at = now()
++          WHERE id = ${turnId} AND status = ${turn.status}`;
++        yield* sql`INSERT INTO attempts (id, turn_id, status, process_id)
++          VALUES (${attemptId}, ${turnId}, 'started', ${processId})`;
++      } else {
++        const newTurnId = crypto.randomUUID();
++        yield* sql`INSERT INTO turns (id, message_id, supersedes, status, owner_id, chunk_delay_ms)
++          VALUES (${newTurnId}, ${turn.message_id}, ${turnId}, 'running', ${ownerId}, ${turn.chunk_delay_ms})`;
++        yield* sql`INSERT INTO attempts (id, turn_id, status, process_id)
++          VALUES (${attemptId}, ${newTurnId}, 'started', ${processId})`;
++        return {
++          kind: "started",
++          turnId: newTurnId,
++          attemptId,
++          attemptNumber: 1,
++          chunkDelayMs: turn.chunk_delay_ms,
++        } as const;
++      }
++      const count = yield* sql<{ n: number }>`
++        SELECT count(*)::int AS n FROM attempts WHERE turn_id = ${turnId}
++      `;
++      return {
++        kind: "started",
++        turnId,
++        attemptId,
++        attemptNumber: count[0]?.n ?? 1,
++        chunkDelayMs: turn.chunk_delay_ms,
++      } as const;
++    }),
++  );
++});
++
++export const stopTurn = Effect.fn("Db.stopTurn")(function* (turnId: string, ownerId: string) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      if ((yield* leaseOwner(sql)) !== ownerId) return { kind: "not_owner" } as const;
++      const stopped = yield* sql<{ id: string }>`
++        UPDATE turns SET status = 'stopped', updated_at = now()
++        WHERE id = ${turnId} AND status = 'running' AND owner_id = ${ownerId}
++        RETURNING id
++      `;
++      if (stopped[0]) {
++        yield* sql`UPDATE attempts SET status = 'stopped', ended_at = now()
++          WHERE turn_id = ${turnId} AND status = 'started'`;
++        return { kind: "stopped" } as const;
++      }
++      const current = yield* sql<{ status: TurnStatus }>`
++        SELECT status FROM turns WHERE id = ${turnId}
++      `;
++      if (!current[0]) return { kind: "not_found" } as const;
++      return { kind: "unchanged", status: current[0].status } as const;
++    }),
++  );
++});
++
++export const finishAttempt = Effect.fn("Db.finishAttempt")(function* (
++  turnId: string,
++  attemptId: string,
++  status: Exclude<AttemptStatus, "started">,
++  ownerId: string,
++) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      if ((yield* leaseOwner(sql)) !== ownerId) return false;
++      const closed = yield* sql<{ id: string }>`
++        UPDATE attempts SET status = ${status}, ended_at = now()
++        WHERE id = ${attemptId} AND turn_id = ${turnId} AND status = 'started'
++        RETURNING id
++      `;
++      if (!closed[0]) return false;
++      yield* sql`UPDATE turns SET status = ${status}, updated_at = now()
++        WHERE id = ${turnId} AND status = 'running' AND owner_id = ${ownerId}`;
++      return true;
++    }),
++  );
++});
++
++// The fence: lease, turn ownership, turn status, attempt status and sequence are
++// all checked in one transaction before a chunk is visible. A late writer after
++// Stop, a duplicate, and an out-of-order chunk are values, not exceptions.
++export const appendChunk = Effect.fn("Db.appendChunk")(function* (input: {
++  turnId: string;
++  attemptId: string;
++  seq: number;
++  text: string;
++  ownerId: string;
++}) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      const record = (kind: AppendOutcome) =>
++        guard(sql, {
++          turnId: input.turnId,
++          attemptId: input.attemptId,
++          kind,
++          seq: input.seq,
++        }).pipe(Effect.as(kind));
++      if ((yield* leaseOwner(sql)) !== input.ownerId) return yield* record("owner_mismatch");
++      const turns = yield* sql<{ status: TurnStatus; owner_id: string }>`
++        SELECT status, owner_id FROM turns WHERE id = ${input.turnId}
++      `;
++      const turn = turns[0];
++      if (!turn) return yield* record("turn_not_running");
++      if (turn.owner_id !== input.ownerId) return yield* record("owner_mismatch");
++      if (turn.status !== "running") return yield* record("turn_not_running");
++      const attempts = yield* sql<{ status: AttemptStatus }>`
++        SELECT status FROM attempts WHERE id = ${input.attemptId} AND turn_id = ${input.turnId}
++      `;
++      if (attempts[0]?.status !== "started") return yield* record("attempt_not_started");
++      const existing = yield* sql<{ text: string }>`
++        SELECT text FROM chunks WHERE turn_id = ${input.turnId} AND seq = ${input.seq}
++      `;
++      if (existing[0])
++        return yield* record(existing[0].text === input.text ? "duplicate" : "conflict");
++      const max = yield* sql<{ n: number }>`
++        SELECT coalesce(max(seq), 0)::int AS n FROM chunks WHERE turn_id = ${input.turnId}
++      `;
++      if (input.seq !== (max[0]?.n ?? 0) + 1) return yield* record("out_of_order");
++      const inserted = yield* sql<{ seq: number }>`
++        INSERT INTO chunks (turn_id, attempt_id, seq, text)
++        VALUES (${input.turnId}, ${input.attemptId}, ${input.seq}, ${input.text})
++        ON CONFLICT (turn_id, seq) DO NOTHING
++        RETURNING seq
++      `;
++      return inserted[0] ? "committed" : yield* record("duplicate");
++    }),
++  );
++});
++
++export const maxSeq = Effect.fn("Db.maxSeq")(function* (turnId: string) {
++  const sql = yield* SqlClient.SqlClient;
++  const rows = yield* sql<{ n: number }>`
++    SELECT coalesce(max(seq), 0)::int AS n FROM chunks WHERE turn_id = ${turnId}
++  `;
++  return rows[0]?.n ?? 0;
++});
++
++export const getTurn = Effect.fn("Db.getTurn")(function* (turnId: string) {
++  const sql = yield* SqlClient.SqlClient;
++  const rows = yield* sql<TurnRow>`
++    SELECT id, message_id, status, owner_id, supersedes, chunk_delay_ms, created_at::text AS created_at
++    FROM turns WHERE id = ${turnId}
++  `;
++  return rows[0] ?? null;
++});
++
++export const chunksAfter = Effect.fn("Db.chunksAfter")(function* (turnId: string, cursor: number) {
++  const sql = yield* SqlClient.SqlClient;
++  return yield* sql<ChunkRow>`
++    SELECT turn_id, attempt_id, seq, text, committed_at::text AS committed_at
++    FROM chunks WHERE turn_id = ${turnId} AND seq > ${cursor} ORDER BY seq
++  `;
++});
++
++export const attemptCount = Effect.fn("Db.attemptCount")(function* (turnId: string) {
++  const sql = yield* SqlClient.SqlClient;
++  const rows = yield* sql<{ n: number }>`
++    SELECT count(*)::int AS n FROM attempts WHERE turn_id = ${turnId}
++  `;
++  return rows[0]?.n ?? 0;
++});
++
++export const turnText = Effect.fn("Db.turnText")(function* (turnId: string) {
++  const sql = yield* SqlClient.SqlClient;
++  const rows = yield* sql<{ text: string }>`
++    SELECT text FROM chunks WHERE turn_id = ${turnId} ORDER BY seq
++  `;
++  return rows.map((row) => row.text).join("");
++});
++
++export const history = Effect.fn("Db.history")(function* () {
++  const sql = yield* SqlClient.SqlClient;
++  const turns = yield* sql<TurnRow>`
++    SELECT id, message_id, status, owner_id, supersedes, chunk_delay_ms, created_at::text AS created_at
++    FROM turns ORDER BY created_at, id
++  `;
++  const attempts = yield* sql<AttemptRow>`
++    SELECT id, turn_id, status, process_id, started_at::text AS started_at, ended_at::text AS ended_at
++    FROM attempts ORDER BY started_at, id
++  `;
++  const chunks = yield* sql<ChunkRow>`
++    SELECT turn_id, attempt_id, seq, text, committed_at::text AS committed_at
++    FROM chunks ORDER BY turn_id, seq
++  `;
++  const views: Array<TurnView> = turns.map((turn) => {
++    const ownChunks = chunks.filter((chunk) => chunk.turn_id === turn.id);
++    return {
++      turnId: turn.id,
++      messageId: turn.message_id,
++      status: turn.status,
++      ownerId: turn.owner_id,
++      supersedes: turn.supersedes,
++      createdAt: turn.created_at,
++      text: ownChunks.map((chunk) => chunk.text).join(""),
++      attempts: attempts
++        .filter((attempt) => attempt.turn_id === turn.id)
++        .map((attempt) => ({
++          attemptId: attempt.id,
++          status: attempt.status,
++          processId: attempt.process_id,
++          startedAt: attempt.started_at,
++          endedAt: attempt.ended_at,
++        })),
++      chunks: ownChunks.map((chunk) => ({
++        seq: chunk.seq,
++        attemptId: chunk.attempt_id,
++        text: chunk.text,
++        committedAt: chunk.committed_at,
++      })),
++    };
++  });
++  return { turns: views } satisfies History;
++});
++
++export const stats = Effect.fn("Db.stats")(function* (processId: string, owner: boolean) {
++  const sql = yield* SqlClient.SqlClient;
++  const messages = yield* sql<{ n: number }>`SELECT count(*)::int AS n FROM messages`;
++  const turns = yield* sql<{ n: number }>`SELECT count(*)::int AS n FROM turns`;
++  const attempts = yield* sql<{ n: number }>`SELECT count(*)::int AS n FROM attempts`;
++  const chunks = yield* sql<{ n: number }>`SELECT count(*)::int AS n FROM chunks`;
++  const attemptsByStatus = yield* sql<{ status: string; n: number }>`
++    SELECT status, count(*)::int AS n FROM attempts GROUP BY status
++  `;
++  const guardEvents = yield* sql<{ kind: string; n: number }>`
++    SELECT kind, count(*)::int AS n FROM guard_events GROUP BY kind
++  `;
++  const lease = yield* leaseInfo();
++  return {
++    processId,
++    owner,
++    leaseOwner: lease?.owner_id ?? null,
++    leaseExpiresAt: lease?.expires_at ?? null,
++    counts: {
++      messages: messages[0]?.n ?? 0,
++      turns: turns[0]?.n ?? 0,
++      inferenceStarts: attempts[0]?.n ?? 0,
++      chunks: chunks[0]?.n ?? 0,
++      attemptsByStatus: Object.fromEntries(attemptsByStatus.map((row) => [row.status, row.n])),
++      guardEvents: Object.fromEntries(guardEvents.map((row) => [row.kind, row.n])),
++    },
++  } satisfies Stats;
++});
+diff --git a/spikes/12-turn-ownership/domain.ts b/spikes/12-turn-ownership/domain.ts
+new file mode 100644
+index 0000000..77f3291
+--- /dev/null
++++ b/spikes/12-turn-ownership/domain.ts
+@@ -0,0 +1,136 @@
++// The identities and allowed transitions this spike measures. A message is the
++// accepted input (identified by a client submission key). A turn is the
++// server-owned unit of work that answers it. An attempt is one inference start.
++// Delivery (SSE of committed chunks) and generation (the provider stream) are
++// separate lifetimes: losing a subscriber never interrupts generation, and a
++// crash never reuses an attempt.
++import { Schema } from "effect";
++
++export const turnStatuses = ["running", "completed", "stopped", "failed", "interrupted"] as const;
++export type TurnStatus = (typeof turnStatuses)[number];
++
++export const attemptStatuses = [
++  "started",
++  "completed",
++  "stopped",
++  "failed",
++  "interrupted",
++] as const;
++export type AttemptStatus = (typeof attemptStatuses)[number];
++
++// A turn starts running when its first attempt starts. It leaves running once.
++// Retry is the only edge back to running, and it always opens a new attempt.
++// Regeneration is not a turn transition: it creates a new turn for the same
++// message and leaves the completed turn untouched.
++export const turnTransitions: Record<TurnStatus, ReadonlyArray<TurnStatus>> = {
++  running: ["completed", "stopped", "failed", "interrupted"],
++  completed: [],
++  stopped: ["running"],
++  failed: ["running"],
++  interrupted: ["running"],
++};
++
++// An attempt is opened once, as started, and closes once. Nothing reopens it.
++export const attemptTransitions: Record<AttemptStatus, ReadonlyArray<AttemptStatus>> = {
++  started: ["completed", "stopped", "failed", "interrupted"],
++  completed: [],
++  stopped: [],
++  failed: [],
++  interrupted: [],
++};
++
++export const isTerminal = (status: TurnStatus) => status !== "running";
++export const canRetry = (status: TurnStatus) => turnTransitions[status].includes("running");
++export const canTurn = (from: TurnStatus, to: TurnStatus) => turnTransitions[from].includes(to);
++export const canAttempt = (from: AttemptStatus, to: AttemptStatus) =>
++  attemptTransitions[from].includes(to);
++
++export type AppendOutcome =
++  | "committed"
++  | "duplicate"
++  | "conflict"
++  | "out_of_order"
++  | "owner_mismatch"
++  | "turn_not_running"
++  | "attempt_not_started";
++
++export type DeliveryEvent =
++  | {
++      readonly type: "delta";
++      readonly seq: number;
++      readonly attemptId: string;
++      readonly text: string;
++    }
++  | {
++      readonly type: "status";
++      readonly status: TurnStatus;
++      readonly text: string;
++      readonly attempts: number;
++    };
++
++export interface MessageInput {
++  readonly messageId: string;
++  readonly conversationId: string;
++  readonly text: string;
++  readonly chunkDelayMs?: number;
++}
++
++const identifier = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200));
++
++export const MessageInputSchema = Schema.Struct({
++  messageId: identifier,
++  conversationId: identifier,
++  text: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
++  chunkDelayMs: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 5000 }))),
++});
++export const decodeMessageInput = Schema.decodeUnknownSync(MessageInputSchema);
++
++export const AppendInputSchema = Schema.Struct({
++  turnId: identifier,
++  attemptId: identifier,
++  seq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
++  text: Schema.String,
++});
++export const decodeAppendInput = Schema.decodeUnknownSync(AppendInputSchema);
++
++export interface TurnView {
++  readonly turnId: string;
++  readonly messageId: string;
++  readonly status: TurnStatus;
++  readonly ownerId: string;
++  readonly supersedes: string | null;
++  readonly createdAt: string;
++  readonly text: string;
++  readonly attempts: ReadonlyArray<{
++    readonly attemptId: string;
++    readonly status: AttemptStatus;
++    readonly processId: string;
++    readonly startedAt: string;
++    readonly endedAt: string | null;
++  }>;
++  readonly chunks: ReadonlyArray<{
++    readonly seq: number;
++    readonly attemptId: string;
++    readonly text: string;
++    readonly committedAt: string;
++  }>;
++}
++
++export interface History {
++  readonly turns: ReadonlyArray<TurnView>;
++}
++
++export interface Stats {
++  readonly processId: string;
++  readonly owner: boolean;
++  readonly leaseOwner: string | null;
++  readonly leaseExpiresAt: string | null;
++  readonly counts: {
++    readonly messages: number;
++    readonly turns: number;
++    readonly inferenceStarts: number;
++    readonly chunks: number;
++    readonly attemptsByStatus: Record<string, number>;
++    readonly guardEvents: Record<string, number>;
++  };
++}
+diff --git a/spikes/12-turn-ownership/ownership.ts b/spikes/12-turn-ownership/ownership.ts
+new file mode 100644
+index 0000000..41f798a
+--- /dev/null
++++ b/spikes/12-turn-ownership/ownership.ts
+@@ -0,0 +1,288 @@
++// Single-server ownership. Generation runs in fibers owned by the service
++// scope, not by the HTTP request. Delivery reads only committed rows. A lease
++// row fences every write, so a server that lost the lease cannot finish an
++// attempt or append a late chunk.
++import { Cause, Context, Effect, Fiber, Layer, Ref, Scope, Stream } from "effect";
++import { SqlClient } from "effect/sql";
++import * as Db from "./database.ts";
++import { scripted } from "./provider.ts";
++import type { AppendOutcome, History, MessageInput, Stats, TurnStatus } from "./domain.ts";
++
++class AttemptRejected extends Error {
++  readonly outcome: AppendOutcome;
++  constructor(outcome: AppendOutcome) {
++    super(`Attempt rejected: ${outcome}`);
++    this.outcome = outcome;
++  }
++}
++
++export interface OwnershipConfig {
++  readonly ownerId: string;
++  readonly processId: string;
++  readonly eventsPath: string;
++  readonly leaseTtlMs: number;
++  readonly renewIntervalMs: number;
++}
++
++export interface DeliveryRead {
++  readonly kind: "missing" | "ok";
++  readonly status?: TurnStatus;
++  readonly chunks: ReadonlyArray<{ seq: number; attemptId: string; text: string }>;
++  readonly text: string;
++  readonly attempts: number;
++}
++
++type AcceptResult =
++  | { readonly kind: "not_owner" }
++  | {
++      readonly kind: "accepted" | "existing";
++      readonly messageId: string;
++      readonly turnId: string;
++      readonly attemptId: string;
++      readonly status: TurnStatus;
++    };
++
++type StartResult =
++  | { readonly kind: "not_owner" }
++  | { readonly kind: "not_found" }
++  | { readonly kind: "invalid"; readonly status: TurnStatus }
++  | {
++      readonly kind: "started";
++      readonly turnId: string;
++      readonly attemptId: string;
++      readonly attemptNumber: number;
++      readonly chunkDelayMs: number;
++    };
++
++type StopResult =
++  | { readonly kind: "not_owner" }
++  | { readonly kind: "not_found" }
++  | { readonly kind: "stopped" }
++  | { readonly kind: "unchanged"; readonly status: TurnStatus };
++
++export class Ownership extends Context.Service<
++  Ownership,
++  {
++    readonly ownerId: string;
++    readonly processId: string;
++    accept(input: MessageInput): Effect.Effect<AcceptResult, Db.SqlError>;
++    stop(turnId: string): Effect.Effect<StopResult, Db.SqlError>;
++    retry(turnId: string): Effect.Effect<StartResult, Db.SqlError>;
++    regenerate(turnId: string): Effect.Effect<StartResult, Db.SqlError>;
++    append(input: {
++      turnId: string;
++      attemptId: string;
++      seq: number;
++      text: string;
++    }): Effect.Effect<AppendOutcome, Db.SqlError>;
++    read(turnId: string, cursor: number): Effect.Effect<DeliveryRead, Db.SqlError>;
++    readonly history: Effect.Effect<History, Db.SqlError>;
++    readonly stats: Effect.Effect<Stats, Db.SqlError>;
++    readonly health: Effect.Effect<
++      { owner: boolean; leaseOwner: string | null; leaseExpiresAt: string | null },
++      Db.SqlError
++    >;
++    pauseLease(paused: boolean): Effect.Effect<void>;
++    readonly expireLease: Effect.Effect<void, Db.SqlError>;
++  }
++>()("spike12/Ownership") {
++  static layer(config: OwnershipConfig) {
++    return Layer.effect(
++      Ownership,
++      Effect.gen(function* () {
++        const sql = yield* SqlClient.SqlClient;
++        const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
++          Effect.provideService(effect, SqlClient.SqlClient, sql);
++        const scope = yield* Effect.acquireRelease(Scope.make(), (open, exit) =>
++          Scope.close(open, exit),
++        );
++        yield* Effect.addFinalizer(() => run(Db.releaseLease(config.ownerId)).pipe(Effect.ignore));
++        const held = yield* Ref.make(false);
++        const paused = yield* Ref.make(false);
++        const fibers = yield* Ref.make(new Map<string, Fiber.Fiber<void, unknown>>());
++
++        const acquired = yield* run(Db.acquireLease(config.ownerId, config.leaseTtlMs));
++        if (acquired) {
++          yield* Ref.set(held, true);
++          const retired = yield* run(Db.reconcile(config.ownerId));
++          yield* Effect.logInfo("lease acquired", { owner: config.ownerId, retired });
++        }
++
++        const runAttempt = (input: {
++          turnId: string;
++          attemptId: string;
++          attemptNumber: number;
++          delayMs: number;
++          startSeq: number;
++        }) =>
++          Effect.gen(function* () {
++            yield* scripted({
++              processId: config.processId,
++              eventsPath: config.eventsPath,
++              turnId: input.turnId,
++              attemptId: input.attemptId,
++              attemptNumber: input.attemptNumber,
++              delayMs: input.delayMs,
++              startSeq: input.startSeq,
++            }).pipe(
++              Stream.runForEach(({ seq, text }) =>
++                Effect.gen(function* () {
++                  const outcome = yield* run(
++                    Db.appendChunk({
++                      turnId: input.turnId,
++                      attemptId: input.attemptId,
++                      seq,
++                      text,
++                      ownerId: config.ownerId,
++                    }),
++                  );
++                  if (outcome === "committed" || outcome === "duplicate") return;
++                  if (outcome === "owner_mismatch") yield* Ref.set(held, false);
++                  return yield* Effect.fail(new AttemptRejected(outcome));
++                }),
++              ),
++            );
++            yield* run(
++              Db.finishAttempt(input.turnId, input.attemptId, "completed", config.ownerId),
++            );
++          }).pipe(
++            Effect.catchCause((cause) =>
++              Effect.gen(function* () {
++                if (Cause.hasInterruptsOnly(cause)) return;
++                yield* run(
++                  Db.finishAttempt(input.turnId, input.attemptId, "failed", config.ownerId),
++                ).pipe(Effect.ignore);
++              }),
++            ),
++            Effect.ensuring(
++              Ref.update(fibers, (map) => {
++                const next = new Map(map);
++                next.delete(input.turnId);
++                return next;
++              }),
++            ),
++          );
++
++        const launch = Effect.fn("Ownership.launch")(function* (input: {
++          turnId: string;
++          attemptId: string;
++          attemptNumber: number;
++          delayMs: number;
++        }) {
++          const startSeq = yield* run(Db.maxSeq(input.turnId));
++          const fiber = yield* Effect.forkIn(scope)(runAttempt({ ...input, startSeq }));
++          yield* Ref.update(fibers, (map) => new Map(map).set(input.turnId, fiber));
++        });
++
++        const renew = Effect.forever(
++          Effect.gen(function* () {
++            yield* Effect.sleep(config.renewIntervalMs);
++            if (yield* Ref.get(paused)) return;
++            if (yield* Ref.get(held)) {
++              const renewed = yield* run(Db.renewLease(config.ownerId, config.leaseTtlMs));
++              if (!renewed) {
++                yield* Ref.set(held, false);
++                yield* Effect.logWarning("lease lost", { owner: config.ownerId });
++              }
++              return;
++            }
++            const acquiredNow = yield* run(Db.acquireLease(config.ownerId, config.leaseTtlMs));
++            if (!acquiredNow) return;
++            yield* Ref.set(held, true);
++            const retired = yield* run(Db.reconcile(config.ownerId));
++            yield* Effect.logInfo("lease acquired", { owner: config.ownerId, retired });
++          }).pipe(Effect.catchCause((cause) => Effect.logError("lease renewal failed", cause))),
++        );
++        yield* Effect.forkIn(scope)(renew);
++
++        const accept = Effect.fn("Ownership.accept")(function* (input: MessageInput) {
++          if (!(yield* Ref.get(held))) return { kind: "not_owner" } as const;
++          const result = yield* run(Db.acceptMessage(input, config.ownerId, config.processId));
++          if (result.kind === "accepted")
++            yield* launch({
++              turnId: result.turnId,
++              attemptId: result.attemptId,
++              attemptNumber: 1,
++              delayMs: input.chunkDelayMs ?? 250,
++            });
++          return result;
++        });
++
++        const start = Effect.fn("Ownership.start")(function* (
++          turnId: string,
++          mode: "retry" | "regenerate",
++        ) {
++          if (!(yield* Ref.get(held))) return { kind: "not_owner" } as const;
++          const result = yield* run(
++            Db.startAttempt(turnId, config.ownerId, config.processId, mode),
++          );
++          if (result.kind === "started")
++            yield* launch({
++              turnId: result.turnId,
++              attemptId: result.attemptId,
++              attemptNumber: result.attemptNumber,
++              delayMs: result.chunkDelayMs,
++            });
++          return result;
++        });
++
++        const stop = Effect.fn("Ownership.stop")(function* (turnId: string) {
++          if (!(yield* Ref.get(held))) return { kind: "not_owner" } as const;
++          const result = yield* run(Db.stopTurn(turnId, config.ownerId));
++          if (result.kind === "stopped") {
++            const fiber = (yield* Ref.get(fibers)).get(turnId);
++            if (fiber) yield* Fiber.interrupt(fiber);
++          }
++          return result;
++        });
++
++        const read = Effect.fn("Ownership.read")(function* (turnId: string, cursor: number) {
++          const turn = yield* run(Db.getTurn(turnId));
++          if (!turn) {
++            return { kind: "missing", chunks: [], text: "", attempts: 0 } as const;
++          }
++          const chunks = yield* run(Db.chunksAfter(turnId, cursor));
++          const text = yield* run(Db.turnText(turnId));
++          const attempts = yield* run(Db.attemptCount(turnId));
++          return {
++            kind: "ok",
++            status: turn.status,
++            chunks: chunks.map((chunk) => ({
++              seq: chunk.seq,
++              attemptId: chunk.attempt_id,
++              text: chunk.text,
++            })),
++            text,
++            attempts,
++          } as const;
++        });
++
++        return Ownership.of({
++          ownerId: config.ownerId,
++          processId: config.processId,
++          accept,
++          stop,
++          retry: (turnId) => start(turnId, "retry"),
++          regenerate: (turnId) => start(turnId, "regenerate"),
++          append: (input) => run(Db.appendChunk({ ...input, ownerId: config.ownerId })),
++          read,
++          history: run(Db.history()),
++          stats: Effect.gen(function* () {
++            const owner = yield* Ref.get(held);
++            return yield* run(Db.stats(config.processId, owner));
++          }),
++          health: Effect.gen(function* () {
++            const lease = yield* run(Db.leaseInfo());
++            return {
++              owner: yield* Ref.get(held),
++              leaseOwner: lease?.owner_id ?? null,
++              leaseExpiresAt: lease?.expires_at ?? null,
++            };
++          }),
++          pauseLease: (value) => Ref.set(paused, value),
++          expireLease: run(Db.forceExpireLease(config.ownerId)),
++        });
++      }),
++    );
++  }
++}
+diff --git a/spikes/12-turn-ownership/provider.ts b/spikes/12-turn-ownership/provider.ts
+new file mode 100644
+index 0000000..88cc3d9
+--- /dev/null
++++ b/spikes/12-turn-ownership/provider.ts
+@@ -0,0 +1,46 @@
++// The provider stand-in. It logs every inference start and every produced chunk
++// synchronously before sleeping, so after an abrupt kill the JSONL file proves
++// what the dead process had generated but not yet committed.
++import { appendFileSync } from "node:fs";
++import { Effect, Stream } from "effect";
++
++export const chunksFor = (attemptNumber: number) => [
++  `attempt ${attemptNumber} chunk 1. `,
++  `attempt ${attemptNumber} chunk 2. `,
++  `attempt ${attemptNumber} chunk 3.`,
++];
++
++export interface ProviderOptions {
++  readonly processId: string;
++  readonly eventsPath: string;
++  readonly turnId: string;
++  readonly attemptId: string;
++  readonly attemptNumber: number;
++  readonly delayMs: number;
++  readonly startSeq: number;
++}
++
++export const scripted = (options: ProviderOptions) => {
++  const log = (event: Record<string, unknown>) =>
++    appendFileSync(
++      options.eventsPath,
++      `${JSON.stringify({
++        ...event,
++        processId: options.processId,
++        turnId: options.turnId,
++        attemptId: options.attemptId,
++        at: new Date().toISOString(),
++      })}\n`,
++    );
++  log({ kind: "start" });
++  return Stream.fromIterable(chunksFor(options.attemptNumber)).pipe(
++    Stream.mapEffect((text, index) =>
++      Effect.gen(function* () {
++        const seq = options.startSeq + index + 1;
++        log({ kind: "produced", seq, text });
++        yield* Effect.sleep(options.delayMs);
++        return { seq, text };
++      }),
++    ),
++  );
++};
+diff --git a/spikes/12-turn-ownership/scenario.ts b/spikes/12-turn-ownership/scenario.ts
+new file mode 100644
+index 0000000..fd5937b
+--- /dev/null
++++ b/spikes/12-turn-ownership/scenario.ts
+@@ -0,0 +1,806 @@
++// Runs the ownership scenarios against disposable PostgreSQL and real child
++// server processes. The crash case sends SIGKILL, restarts against the same
++// database, and counts inference starts from the database and from each
++// process's provider log. Every assertion prints one line; a failure exits 1.
++import assert from "node:assert/strict";
++import { execFileSync, spawn, type ChildProcess } from "node:child_process";
++import { once } from "node:events";
++import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { resolve } from "node:path";
++
++const here = import.meta.dirname;
++const root = resolve(here, "../..");
++const project = `smartex-spike12-${crypto.randomUUID()}`;
++const runDir = resolve(root, ".test-results", project);
++mkdirSync(runDir, { recursive: true });
++
++const compose = (...args: string[]) =>
++  execFileSync(
++    "docker",
++    [
++      "compose",
++      "--progress",
++      "quiet",
++      "--env-file",
++      "/dev/null",
++      "-p",
++      project,
++      "-f",
++      "infra/compose.yaml",
++      ...args,
++    ],
++    { cwd: root, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
++  ).trim();
++
++const db = (query: string) =>
++  compose("exec", "-T", "db", "psql", "-U", "smartex", "-d", "smartex", "-tAc", query).trim();
++const dbCount = (query: string) => Number(db(query));
++
++const sleep = (ms: number) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
++
++interface ServerHandle {
++  readonly name: string;
++  readonly child: ChildProcess;
++  readonly url: string;
++  readonly processId: string;
++  readonly ownerId: string;
++  readonly pid: number;
++  readonly owner: boolean;
++  readonly events: string;
++  readonly log: string;
++  dead: boolean;
++}
++
++function startServer(name: string, dbPort: number, leaseTtlMs = 1200): Promise<ServerHandle> {
++  const events = resolve(runDir, `${name}.events.jsonl`);
++  const log = resolve(runDir, `${name}.log`);
++  const child = spawn(
++    process.execPath,
++    [
++      resolve(here, "server.ts"),
++      "--db-port",
++      String(dbPort),
++      "--events",
++      events,
++      "--lease-ttl",
++      String(leaseTtlMs),
++    ],
++    { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
++  );
++  const out = createWriteStream(log);
++  child.stdout?.pipe(out);
++  child.stderr?.pipe(out);
++  return new Promise((resolveStart, reject) => {
++    let buffer = "";
++    let settled = false;
++    const timer = setTimeout(() => {
++      if (settled) return;
++      settled = true;
++      reject(new Error(`server ${name} did not print READY\n${readFileSync(log, "utf8")}`));
++    }, 20_000);
++    child.stdout?.setEncoding("utf8");
++    child.stdout?.on("data", (chunk: string) => {
++      buffer += chunk;
++      let index = buffer.indexOf("\n");
++      while (index >= 0) {
++        const line = buffer.slice(0, index);
++        buffer = buffer.slice(index + 1);
++        if (line.startsWith("READY ")) {
++          const info = JSON.parse(line.slice(6)) as {
++            url: string;
++            processId: string;
++            ownerId: string;
++            pid: number;
++            owner: boolean;
++          };
++          if (!settled) {
++            settled = true;
++            clearTimeout(timer);
++            resolveStart({ name, child, events, log, dead: false, ...info });
++          }
++        }
++        index = buffer.indexOf("\n");
++      }
++    });
++    child.once("exit", (code, signal) => {
++      if (settled) return;
++      settled = true;
++      clearTimeout(timer);
++      reject(new Error(`server ${name} exited before READY: ${code ?? signal}`));
++    });
++  });
++}
++
++async function stopServer(handle: ServerHandle) {
++  if (handle.dead) return;
++  handle.dead = true;
++  const exited = once(handle.child, "exit");
++  handle.child.kill("SIGTERM");
++  await Promise.race([exited, sleep(3000)]);
++  if (handle.child.exitCode === null && handle.child.signalCode === null)
++    handle.child.kill("SIGKILL");
++}
++
++interface Reply<T = unknown> {
++  readonly status: number;
++  readonly body: T;
++}
++
++async function call<T = unknown>(
++  handle: ServerHandle,
++  method: string,
++  path: string,
++  body?: unknown,
++): Promise<Reply<T>> {
++  const response = await fetch(`${handle.url}${path}`, {
++    method,
++    headers: body === undefined ? undefined : { "content-type": "application/json" },
++    body: body === undefined ? undefined : JSON.stringify(body),
++  });
++  const text = await response.text();
++  return { status: response.status, body: (text ? JSON.parse(text) : null) as T };
++}
++
++interface TurnView {
++  turnId: string;
++  messageId: string;
++  status: string;
++  text: string;
++  supersedes: string | null;
++  attempts: Array<{ attemptId: string; status: string; processId: string }>;
++  chunks: Array<{ seq: number; attemptId: string; text: string; committedAt: string }>;
++}
++
++async function turns(handle: ServerHandle) {
++  return (await call<{ turns: TurnView[] }>(handle, "GET", "/api/turns")).body.turns;
++}
++
++async function turnFor(handle: ServerHandle, messageId: string) {
++  const all = await turns(handle);
++  return all.filter((turn) => turn.messageId === messageId).at(-1);
++}
++
++async function until<T>(
++  label: string,
++  check: () => Promise<T | undefined | false>,
++  timeoutMs = 8000,
++): Promise<T> {
++  const deadline = Date.now() + timeoutMs;
++  while (Date.now() < deadline) {
++    const value = await check();
++    if (value) return value;
++    await sleep(25);
++  }
++  throw new Error(`Timed out waiting for ${label}`);
++}
++
++async function health(handle: ServerHandle) {
++  return (await call<{ owner: boolean; leaseOwner: string | null }>(handle, "GET", "/api/health"))
++    .body;
++}
++
++async function stats(handle: ServerHandle) {
++  return (
++    await call<{
++      counts: {
++        inferenceStarts: number;
++        attemptsByStatus: Record<string, number>;
++        guardEvents: Record<string, number>;
++      };
++    }>(handle, "GET", "/api/stats")
++  ).body;
++}
++
++const chunk = (attempt: number, index: 1 | 2 | 3) =>
++  `attempt ${attempt} chunk ${index}.${index < 3 ? " " : ""}`;
++const full = (attempt: number) =>
++  [1, 2, 3].map((index) => chunk(attempt, index as 1 | 2 | 3)).join("");
++
++interface SseEvent {
++  readonly event: string;
++  readonly data: Record<string, unknown>;
++}
++
++async function* stream(handle: ServerHandle, turnId: string, cursor = 0): AsyncGenerator<SseEvent> {
++  const controller = new AbortController();
++  const response = await fetch(`${handle.url}/api/turns/${turnId}/events?cursor=${cursor}`, {
++    signal: controller.signal,
++  });
++  assert.equal(response.status, 200, "SSE status");
++  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
++  let buffer = "";
++  try {
++    while (true) {
++      const { value, done } = await reader.read();
++      if (done) return;
++      buffer += value;
++      let index = buffer.indexOf("\n\n");
++      while (index >= 0) {
++        const frame = buffer.slice(0, index);
++        buffer = buffer.slice(index + 2);
++        let event = "message";
++        let data = "";
++        for (const line of frame.split("\n")) {
++          if (line.startsWith("event: ")) event = line.slice(7);
++          else if (line.startsWith("data: ")) data += line.slice(6);
++        }
++        if (data) yield { event, data: JSON.parse(data) as Record<string, unknown> };
++        index = buffer.indexOf("\n\n");
++      }
++    }
++  } finally {
++    controller.abort();
++    try {
++      reader.releaseLock();
++    } catch {
++      // The abort already released the reader.
++    }
++  }
++}
++
++async function collect(
++  handle: ServerHandle,
++  turnId: string,
++  options: {
++    stopAfterDeltas?: number;
++    onDelta?: (event: SseEvent, index: number) => Promise<void>;
++  } = {},
++) {
++  const events: SseEvent[] = [];
++  let deltas = 0;
++  for await (const event of stream(handle, turnId)) {
++    events.push(event);
++    if (event.event === "delta") {
++      deltas += 1;
++      await options.onDelta?.(event, deltas);
++      if (options.stopAfterDeltas !== undefined && deltas >= options.stopAfterDeltas) break;
++    }
++    if (event.event === "status" || event.event === "missing") break;
++  }
++  return events;
++}
++
++const eventsFor = (path: string, turnId: string, kind: string) => {
++  try {
++    return readFileSync(path, "utf8")
++      .split("\n")
++      .filter(Boolean)
++      .map(
++        (line) =>
++          JSON.parse(line) as {
++            kind: string;
++            turnId: string;
++            seq?: number;
++            text?: string;
++            at?: string;
++          },
++      )
++      .filter((event) => event.kind === kind && event.turnId === turnId);
++  } catch {
++    return [];
++  }
++};
++
++const checks: Array<{ name: string; detail: string }> = [];
++const observed: Record<string, unknown> = {};
++function ok(name: string, detail: string) {
++  checks.push({ name, detail });
++  console.log(`ok - ${name}: ${detail}`);
++}
++
++const accept = (
++  handle: ServerHandle,
++  input: { messageId: string; conversationId: string; text: string; chunkDelayMs: number },
++) =>
++  call<{ turnId: string; attemptId: string; status: string; reused: boolean }>(
++    handle,
++    "POST",
++    "/api/messages",
++    input,
++  );
++
++const servers: ServerHandle[] = [];
++let dbPort = 0;
++
++try {
++  console.log(`Diagnostics: ${runDir}`);
++  compose("up", "-d", "--wait", "--wait-timeout", "60");
++  dbPort = Number(compose("port", "db", "5432").split(":").at(-1));
++  const primary = await startServer("primary", dbPort);
++  servers.push(primary);
++  let live = primary;
++  ok("server starts as owner", primary.url);
++
++  // 1. Normal completion.
++  {
++    const messageId = `normal-${crypto.randomUUID()}`;
++    const accepted = await accept(primary, {
++      messageId,
++      conversationId: "normal",
++      text: "normal",
++      chunkDelayMs: 120,
++    });
++    assert.equal(accepted.status, 200);
++    const events = await collect(primary, accepted.body.turnId);
++    const deltas = events.filter((event) => event.event === "delta");
++    const status = events.find((event) => event.event === "status")!;
++    assert.deepEqual(
++      deltas.map((event) => event.data.seq),
++      [1, 2, 3],
++    );
++    assert.equal(status.data.status, "completed");
++    assert.equal(status.data.text, full(1));
++    const turn = await until("normal completion", async () => {
++      const current = await turnFor(primary, messageId);
++      return current?.status === "completed" ? current : undefined;
++    });
++    assert.equal(turn.text, full(1));
++    assert.equal(turn.attempts.length, 1);
++    assert.equal(turn.attempts[0]!.status, "completed");
++    assert.equal(dbCount(`select count(*) from attempts where turn_id = '${turn.turnId}'`), 1);
++    assert.equal(dbCount(`select count(*) from chunks where turn_id = '${turn.turnId}'`), 3);
++    observed.normal = {
++      status: turn.status,
++      text: turn.text,
++      deltas: deltas.length,
++      inferenceStarts: 1,
++      chunks: turn.chunks.length,
++    };
++    ok("normal completion", "3 deltas, completed, 1 inference start, 3 committed chunks");
++  }
++
++  // 2. Delivery disconnect: generation continues and commits while nobody reads.
++  {
++    const messageId = `disconnect-${crypto.randomUUID()}`;
++    const accepted = await accept(primary, {
++      messageId,
++      conversationId: "disconnect",
++      text: "disconnect",
++      chunkDelayMs: 250,
++    });
++    const events = await collect(primary, accepted.body.turnId, { stopAfterDeltas: 1 });
++    assert.equal(events.filter((event) => event.event === "delta").length, 1);
++    const turn = await until("completion after disconnect", async () => {
++      const current = await turnFor(primary, messageId);
++      return current?.status === "completed" ? current : undefined;
++    });
++    assert.equal(turn.text, full(1));
++    assert.equal(turn.attempts.length, 1);
++    assert.equal(dbCount(`select count(*) from attempts where turn_id = '${turn.turnId}'`), 1);
++    observed.disconnect = {
++      deliveredDeltas: 1,
++      committedChunks: turn.chunks.length,
++      status: turn.status,
++      inferenceStarts: 1,
++    };
++    ok("disconnect leaves generation alone", "1 delivered delta, 3 committed, completed, 1 start");
++  }
++
++  // 3. Explicit Stop keeps the partial, interrupts generation, rejects late writes.
++  {
++    const messageId = `stop-${crypto.randomUUID()}`;
++    const accepted = await accept(primary, {
++      messageId,
++      conversationId: "stop",
++      text: "stop",
++      chunkDelayMs: 500,
++    });
++    let stop: Reply<{ stopped: boolean }> | undefined;
++    const events = await collect(primary, accepted.body.turnId, {
++      onDelta: async () => {
++        if (stop) return;
++        stop = await call<{ stopped: boolean }>(
++          primary,
++          "POST",
++          `/api/turns/${accepted.body.turnId}/stop`,
++        );
++      },
++    });
++    assert.equal(stop?.body.stopped, true);
++    const status = events.find((event) => event.event === "status")!;
++    assert.equal(status.data.status, "stopped");
++    const turn = await until("stopped turn", async () => {
++      const current = await turnFor(primary, messageId);
++      return current?.status === "stopped" ? current : undefined;
++    });
++    assert.equal(turn.text, chunk(1, 1));
++    assert.equal(turn.attempts[0]!.status, "stopped");
++    const late = await call<{ outcome: string }>(primary, "POST", "/api/debug/append", {
++      turnId: turn.turnId,
++      attemptId: turn.attempts[0]!.attemptId,
++      seq: 2,
++      text: "late write after stop",
++    });
++    assert.equal(late.body.outcome, "turn_not_running");
++    await sleep(700);
++    const after = (await turnFor(primary, messageId))!;
++    assert.equal(after.chunks.length, 1);
++    assert.equal(after.text, chunk(1, 1));
++    const produced = eventsFor(primary.events, turn.turnId, "produced").length;
++    observed.stop = {
++      deliveredDeltas: events.filter((event) => event.event === "delta").length,
++      status: after.status,
++      text: after.text,
++      produced,
++      committed: after.chunks.length,
++      discarded: produced - after.chunks.length,
++      lateWrite: late.body.outcome,
++      inferenceStarts: 1,
++    };
++    ok(
++      "Stop keeps partial and rejects late write",
++      `${produced} produced, ${after.chunks.length} committed, late write ${late.body.outcome}`,
++    );
++  }
++
++  // 4. Duplicate, conflicting and out-of-order chunks are values, not text.
++  {
++    const messageId = `guards-${crypto.randomUUID()}`;
++    const accepted = await accept(primary, {
++      messageId,
++      conversationId: "guards",
++      text: "guards",
++      chunkDelayMs: 900,
++    });
++    const first = await until("first chunk for guards", async () => {
++      const current = await turnFor(primary, messageId);
++      return current && current.chunks.length >= 1 ? current : undefined;
++    });
++    const attemptId = first.attempts[0]!.attemptId;
++    const append = (seq: number, text: string) =>
++      call<{ outcome: string }>(primary, "POST", "/api/debug/append", {
++        turnId: first.turnId,
++        attemptId,
++        seq,
++        text,
++      });
++    const duplicate = await append(1, chunk(1, 1));
++    const conflict = await append(1, "different text at the same sequence");
++    const gap = await append(7, "chunk with a gap");
++    assert.equal(duplicate.body.outcome, "duplicate");
++    assert.equal(conflict.body.outcome, "conflict");
++    assert.equal(gap.body.outcome, "out_of_order");
++    const after = (await turnFor(primary, messageId))!;
++    assert.equal(after.chunks.length, 1);
++    assert.equal(after.text, chunk(1, 1));
++    await call(primary, "POST", `/api/turns/${first.turnId}/stop`);
++    observed.guards = {
++      duplicate: duplicate.body.outcome,
++      conflict: conflict.body.outcome,
++      gap: gap.body.outcome,
++      committedAfter: after.chunks.length,
++      textAfter: after.text,
++    };
++    ok(
++      "duplicate and out-of-order chunks do not change history",
++      `${duplicate.body.outcome}, conflict ${conflict.body.outcome}, ${gap.body.outcome}`,
++    );
++  }
++
++  // 5. Delivery retry uses the submission key, not a new inference.
++  {
++    const messageId = `idempotent-${crypto.randomUUID()}`;
++    const input = {
++      messageId,
++      conversationId: "idempotent",
++      text: "idempotent",
++      chunkDelayMs: 100,
++    };
++    const [first, second] = await Promise.all([accept(primary, input), accept(primary, input)]);
++    assert.equal(first.status, 200);
++    assert.equal(second.status, 200);
++    assert.equal(first.body.turnId, second.body.turnId);
++    assert.equal(first.body.attemptId, second.body.attemptId);
++    assert.equal([first.body.reused, second.body.reused].filter(Boolean).length, 1);
++    await until("idempotent completion", async () => {
++      const current = await turnFor(primary, messageId);
++      return current?.status === "completed" ? current : undefined;
++    });
++    assert.equal(
++      dbCount(`select count(*) from attempts where turn_id = '${first.body.turnId}'`),
++      1,
++    );
++    observed.deliveryRetry = {
++      sameTurn: first.body.turnId === second.body.turnId,
++      reusedFlags: [first.body.reused, second.body.reused],
++      inferenceStarts: 1,
++    };
++    ok("delivery retry reuses the accepted message", "same turn and attempt, 1 inference start");
++  }
++
++  // 6. Abrupt kill after the first committed partial, restart on the same database.
++  {
++    const messageId = `crash-${crypto.randomUUID()}`;
++    const accepted = await accept(primary, {
++      messageId,
++      conversationId: "crash",
++      text: "crash",
++      chunkDelayMs: 500,
++    });
++    const beforeKill = await until("first committed partial before kill", async () => {
++      const current = await turnFor(primary, messageId);
++      return current && current.chunks.length >= 1 ? current : undefined;
++    });
++    assert.equal(beforeKill.text, chunk(1, 1));
++    const exited = once(primary.child, "exit");
++    primary.dead = true;
++    primary.child.kill("SIGKILL");
++    const killedAt = Date.now();
++    const [, signal] = await exited;
++    assert.equal(signal, "SIGKILL");
++    const producedEvents = eventsFor(primary.events, beforeKill.turnId, "produced");
++    const produced = producedEvents.length;
++    const lostEvents = producedEvents.slice(beforeKill.chunks.length);
++    const lostAt = lostEvents[0]?.at;
++    const firstProducedAt = producedEvents[0]?.at;
++    const firstCommittedAt = beforeKill.chunks[0]?.committedAt;
++    const commitLatencyMs =
++      firstProducedAt && firstCommittedAt
++        ? Date.parse(firstCommittedAt) - Date.parse(firstProducedAt)
++        : null;
++    assert.ok(
++      produced > beforeKill.chunks.length,
++      `expected an uncommitted chunk, produced ${produced}, committed ${beforeKill.chunks.length}`,
++    );
++    const restarted = await startServer("restart", dbPort);
++    servers.push(restarted);
++    live = restarted;
++    const restartedReadyOwner = restarted.owner;
++    const restartedReadyAt = Date.now();
++    await until("restart becomes owner", async () =>
++      (await health(restarted)).owner ? true : false,
++    );
++    const restartTakeoverMs = Date.now() - killedAt;
++    const interrupted = await until("interrupted turn after restart", async () => {
++      const current = await turnFor(restarted, messageId);
++      return current?.status === "interrupted" ? current : undefined;
++    });
++    assert.equal(interrupted.text, beforeKill.text);
++    assert.equal(interrupted.chunks.length, beforeKill.chunks.length);
++    assert.equal(interrupted.attempts.length, 1);
++    assert.equal(interrupted.attempts[0]!.status, "interrupted");
++    assert.equal(
++      dbCount(`select count(*) from attempts where turn_id = '${interrupted.turnId}'`),
++      1,
++    );
++    assert.equal(
++      dbCount(
++        `select count(*) from attempts where turn_id = '${interrupted.turnId}' and process_id = '${primary.processId}'`,
++      ),
++      1,
++    );
++    assert.equal(
++      dbCount(
++        `select count(*) from attempts where turn_id = '${interrupted.turnId}' and process_id = '${restarted.processId}'`,
++      ),
++      0,
++    );
++    assert.equal(eventsFor(restarted.events, interrupted.turnId, "start").length, 0);
++    await sleep(900);
++    const stillOne = await turnFor(restarted, messageId);
++    assert.equal(stillOne?.status, "interrupted");
++    assert.equal(stillOne?.attempts.length, 1);
++    const restartedStats = await stats(restarted);
++    const attemptsBeforeRetry = dbCount("select count(*) from attempts");
++    assert.equal(restartedStats.counts.inferenceStarts, attemptsBeforeRetry);
++    const retry = await call<{ attemptId: string; attemptNumber: number }>(
++      restarted,
++      "POST",
++      `/api/turns/${interrupted.turnId}/retry`,
++    );
++    assert.equal(retry.status, 200);
++    assert.equal(retry.body.attemptNumber, 2);
++    const events = await collect(restarted, interrupted.turnId);
++    const status = events.find((event) => event.event === "status")!;
++    assert.equal(status.data.status, "completed");
++    assert.equal(status.data.text, `${chunk(1, 1)}${full(2)}`);
++    const afterRetry = (await turnFor(restarted, messageId))!;
++    assert.equal(afterRetry.status, "completed");
++    assert.equal(afterRetry.attempts.length, 2);
++    assert.equal(afterRetry.text, `${chunk(1, 1)}${full(2)}`);
++    assert.equal(
++      dbCount(`select count(*) from attempts where turn_id = '${interrupted.turnId}'`),
++      2,
++    );
++    assert.equal(
++      dbCount(
++        `select count(*) from attempts where turn_id = '${interrupted.turnId}' and process_id = '${restarted.processId}'`,
++      ),
++      1,
++    );
++    assert.equal(eventsFor(restarted.events, interrupted.turnId, "start").length, 1);
++    observed.crash = {
++      killedSignal: signal,
++      restartedReadyOwner,
++      restartedReadyAfterKillMs: restartedReadyAt - killedAt,
++      restartTakeoverMs,
++      producedBeforeKill: produced,
++      committedBeforeKill: beforeKill.chunks.length,
++      lostChunks: produced - beforeKill.chunks.length,
++      lostChunkProducedAt: lostAt ?? null,
++      killedAt: new Date(killedAt).toISOString(),
++      lossWindowMs: lostAt ? killedAt - Date.parse(lostAt) : null,
++      commitLatencyMs,
++      statusAfterRestart: interrupted.status,
++      textAfterRestart: interrupted.text,
++      inferenceStartsBeforeRetry: 1,
++      globalInferenceStartsBeforeRetry: restartedStats.counts.inferenceStarts,
++      startsInDeadProcess: 1,
++      startsInRestartedProcessBeforeRetry: 0,
++      statusAfterRetry: afterRetry.status,
++      textAfterRetry: afterRetry.text,
++      inferenceStartsAfterRetry: 2,
++      restartedProviderStarts: eventsFor(restarted.events, interrupted.turnId, "start").length,
++    };
++    ok(
++      "crash and restart preserve committed text without a silent retry",
++      `produced ${produced}, committed ${beforeKill.chunks.length}, lost ${produced - beforeKill.chunks.length}, interrupted, 1 start until explicit retry`,
++    );
++    ok(
++      "explicit retry opens a second attempt",
++      "completed with first partial plus attempt 2, 2 inference starts",
++    );
++  }
++
++  // 7. Regeneration is a new turn; retry on a completed turn is refused.
++  {
++    const messageId = `regenerate-${crypto.randomUUID()}`;
++    const accepted = await accept(live, {
++      messageId,
++      conversationId: "regenerate",
++      text: "regenerate",
++      chunkDelayMs: 100,
++    });
++    await collect(live, accepted.body.turnId);
++    const first = (await turnFor(live, messageId))!;
++    assert.equal(first.status, "completed");
++    const refused = await call(live, "POST", `/api/turns/${first.turnId}/retry`);
++    assert.equal(refused.status, 409);
++    const regenerated = await call<{ turnId: string }>(
++      live,
++      "POST",
++      `/api/turns/${first.turnId}/regenerate`,
++    );
++    assert.equal(regenerated.status, 200);
++    assert.notEqual(regenerated.body.turnId, first.turnId);
++    await collect(live, regenerated.body.turnId);
++    const all = (await turns(live)).filter((turn) => turn.messageId === messageId);
++    assert.equal(all.length, 2);
++    assert.equal(all[0]!.status, "completed");
++    assert.equal(all[0]!.supersedes, null);
++    assert.equal(all[1]!.status, "completed");
++    assert.equal(all[1]!.supersedes, first.turnId);
++    assert.equal(all[1]!.text, full(1));
++    assert.equal(
++      dbCount(
++        `select count(*) from attempts where turn_id in ('${all[0]!.turnId}', '${all[1]!.turnId}')`,
++      ),
++      2,
++    );
++    observed.regenerate = {
++      completedTurnRetry: refused.status,
++      newTurn: all[1]!.turnId !== first.turnId,
++      supersedes: all[1]!.supersedes,
++      turnsForMessage: all.length,
++      inferenceStarts: 2,
++    };
++    ok(
++      "regenerate opens a new turn and retry on completed is refused",
++      "409 invalid transition, 2 turns, 2 inference starts",
++    );
++  }
++
++  // 8. Two servers, one lease: the standby cannot write, takeover fences the old owner.
++  {
++    const standby = await startServer("standby", dbPort);
++    servers.push(standby);
++    assert.equal((await health(standby)).owner, false);
++    const refused = await accept(standby, {
++      messageId: `standby-${crypto.randomUUID()}`,
++      conversationId: "standby",
++      text: "standby",
++      chunkDelayMs: 100,
++    });
++    assert.equal(refused.status, 409);
++    const messageId = `takeover-${crypto.randomUUID()}`;
++    const accepted = await accept(live, {
++      messageId,
++      conversationId: "takeover",
++      text: "takeover",
++      chunkDelayMs: 900,
++    });
++    const first = await until("first chunk before takeover", async () => {
++      const current = await turnFor(live, messageId);
++      return current && current.chunks.length >= 1 ? current : undefined;
++    });
++    await call(live, "POST", "/api/debug/lease/pause", { paused: true });
++    await call(live, "POST", "/api/debug/lease/expire");
++    const oldOwnerBeforeTakeover = (await health(live)).owner;
++    assert.equal(oldOwnerBeforeTakeover, true);
++    const expireAt = Date.now();
++    await until("standby takes over", async () => ((await health(standby)).owner ? true : false));
++    const takeoverMs = Date.now() - expireAt;
++    const interrupted = await until("takeover interrupts the turn", async () => {
++      const current = await turnFor(standby, messageId);
++      return current?.status === "interrupted" ? current : undefined;
++    });
++    assert.equal(interrupted.text, chunk(1, 1));
++    await until("old owner write is fenced", async () =>
++      dbCount(
++        `select count(*) from guard_events where turn_id = '${first.turnId}' and kind = 'owner_mismatch'`,
++      ) > 0
++        ? true
++        : false,
++    );
++    await until("old owner notices it lost", async () =>
++      (await health(live)).owner ? false : true,
++    );
++    const oldOwnerSend = await accept(live, {
++      messageId: `fenced-${crypto.randomUUID()}`,
++      conversationId: "fenced",
++      text: "fenced",
++      chunkDelayMs: 100,
++    });
++    assert.equal(oldOwnerSend.status, 409);
++    const afterTakeover = (await turnFor(standby, messageId))!;
++    assert.equal(afterTakeover.chunks.length, 1);
++    assert.equal(afterTakeover.attempts.length, 1);
++    assert.equal(afterTakeover.attempts[0]!.status, "interrupted");
++    const retry = await call<{ attemptNumber: number }>(
++      standby,
++      "POST",
++      `/api/turns/${interrupted.turnId}/retry`,
++    );
++    assert.equal(retry.status, 200);
++    assert.equal(retry.body.attemptNumber, 2);
++    await collect(standby, interrupted.turnId);
++    const completed = (await turnFor(standby, messageId))!;
++    assert.equal(completed.status, "completed");
++    assert.equal(completed.text, `${chunk(1, 1)}${full(2)}`);
++    assert.equal(completed.attempts.length, 2);
++    const ownerMismatchGuards = dbCount(
++      `select count(*) from guard_events where turn_id = '${first.turnId}' and kind = 'owner_mismatch'`,
++    );
++    observed.multiOwner = {
++      standbyRejected: refused.status,
++      oldOwnerBeforeTakeover,
++      takeoverMs,
++      ownerMismatchGuards,
++      oldOwnerAfterTakeover: (await health(live)).owner,
++      oldOwnerSend: oldOwnerSend.status,
++      statusAtTakeover: interrupted.status,
++      textAtTakeover: interrupted.text,
++      inferenceStartsAfterRetry: completed.attempts.length,
++      startsInOldOwner: eventsFor(live.events, interrupted.turnId, "start").length,
++      startsInNewOwner: eventsFor(standby.events, interrupted.turnId, "start").length,
++    };
++    ok(
++      "one lease fences the old owner",
++      `standby 409, owner mismatch ${ownerMismatchGuards}, old owner 409, retry 2 starts`,
++    );
++  }
++
++  writeFileSync(
++    resolve(here, "observed.json"),
++    `${JSON.stringify({ runAt: new Date().toISOString(), project, checks, observed }, null, 2)}\n`,
++  );
++  console.log(`\n${checks.length} checks passed. Diagnostics: ${runDir}`);
++} catch (error) {
++  console.error(error);
++  writeFileSync(
++    resolve(here, "observed.json"),
++    `${JSON.stringify(
++      { runAt: new Date().toISOString(), project, error: String(error), checks, observed },
++      null,
++      2,
++    )}\n`,
++  );
++  process.exitCode = 1;
++} finally {
++  for (const handle of servers) await stopServer(handle);
++  try {
++    compose("down", "-v");
++  } catch (error) {
++    console.error("cleanup failed", error);
++  }
++}
+diff --git a/spikes/12-turn-ownership/server.ts b/spikes/12-turn-ownership/server.ts
+new file mode 100644
+index 0000000..326374e
+--- /dev/null
++++ b/spikes/12-turn-ownership/server.ts
+@@ -0,0 +1,292 @@
++// HTTP surface for the ownership spike. It is deliberately small: accept a
++// message, read history, follow committed delivery, stop, retry, regenerate,
++// and a few debug hooks used to inject stale/duplicate/out-of-order chunks and
++// to force a lease handover. No live provider and no shared database.
++import { once } from "node:events";
++import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
++import { Effect, Layer, ManagedRuntime, Schedule, Stream } from "effect";
++import { database, migrate } from "./database.ts";
++import { decodeAppendInput, decodeMessageInput, type DeliveryEvent } from "./domain.ts";
++import { Ownership } from "./ownership.ts";
++
++const arg = (name: string, fallback?: string): string => {
++  const index = process.argv.indexOf(`--${name}`);
++  if (index >= 0) {
++    const value = process.argv[index + 1];
++    if (value !== undefined) return value;
++  }
++  if (fallback !== undefined) return fallback;
++  throw new Error(`Missing --${name}`);
++};
++
++const dbPort = Number(arg("db-port"));
++const eventsPath = arg("events");
++const leaseTtlMs = Number(arg("lease-ttl", "1200"));
++const ownerId = arg("owner", `owner-${crypto.randomUUID().slice(0, 8)}`);
++const processId = `${ownerId}/pid-${process.pid}`;
++
++const setup = ManagedRuntime.make(database(dbPort));
++await setup.runPromise(migrate);
++await setup.dispose();
++
++const runtime = ManagedRuntime.make(
++  Ownership.layer({
++    ownerId,
++    processId,
++    eventsPath,
++    leaseTtlMs,
++    renewIntervalMs: Math.max(100, Math.floor(leaseTtlMs / 4)),
++  }).pipe(Layer.provideMerge(database(dbPort))),
++);
++
++const json = (res: ServerResponse, status: number, body: unknown) => {
++  res.writeHead(status, { "Content-Type": "application/json" });
++  res.end(JSON.stringify(body));
++};
++
++const readBody = async (req: IncomingMessage) => {
++  let raw = "";
++  req.setEncoding("utf8");
++  for await (const chunk of req) {
++    raw += chunk;
++    if (raw.length > 100_000) throw new Error("Body too large");
++  }
++  return JSON.parse(raw) as unknown;
++};
++
++const sendEvent = (res: ServerResponse, event: string, data: unknown) => {
++  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
++};
++
++const server = createServer(async (req, res) => {
++  try {
++    const url = new URL(req.url ?? "/", "http://127.0.0.1");
++    const parts = url.pathname.split("/").filter(Boolean);
++    const method = req.method ?? "GET";
++
++    if (method === "GET" && url.pathname === "/api/health") {
++      const health = await runtime.runPromise(
++        Effect.gen(function* () {
++          const ownership = yield* Ownership;
++          return {
++            ...(yield* ownership.health),
++            processId,
++            ownerId,
++            pid: process.pid,
++          };
++        }),
++      );
++      return json(res, 200, health);
++    }
++
++    if (method === "GET" && url.pathname === "/api/stats") {
++      const stats = await runtime.runPromise(
++        Effect.gen(function* () {
++          const ownership = yield* Ownership;
++          return yield* ownership.stats;
++        }),
++      );
++      return json(res, 200, stats);
++    }
++
++    if (method === "GET" && url.pathname === "/api/turns") {
++      const history = await runtime.runPromise(
++        Effect.gen(function* () {
++          const ownership = yield* Ownership;
++          return yield* ownership.history;
++        }),
++      );
++      return json(res, 200, history);
++    }
++
++    if (method === "POST" && url.pathname === "/api/messages") {
++      let input;
++      try {
++        input = decodeMessageInput(await readBody(req));
++      } catch {
++        return json(res, 400, { error: "invalid_message" });
++      }
++      const result = await runtime.runPromise(
++        Effect.gen(function* () {
++          const ownership = yield* Ownership;
++          return yield* ownership.accept(input);
++        }),
++      );
++      if (result.kind === "not_owner") return json(res, 409, { error: "not_owner" });
++      return json(res, 200, {
++        messageId: result.messageId,
++        turnId: result.turnId,
++        attemptId: result.attemptId,
++        status: result.status,
++        reused: result.kind === "existing",
++      });
++    }
++
++    if (parts[0] === "api" && parts[1] === "turns" && parts[2]) {
++      const turnId = parts[2];
++
++      if (method === "GET" && parts[3] === "events") {
++        const cursor = Number(url.searchParams.get("cursor") ?? 0);
++        res.writeHead(200, {
++          "Content-Type": "text/event-stream",
++          "Cache-Control": "no-cache",
++          Connection: "keep-alive",
++        });
++        let position = Number.isFinite(cursor) ? cursor : 0;
++        const reads = Stream.fromEffectSchedule(
++          Effect.suspend(() =>
++            Effect.gen(function* () {
++              const ownership = yield* Ownership;
++              return yield* ownership.read(turnId, position);
++            }),
++          ),
++          Schedule.spaced("50 millis"),
++        ).pipe(Stream.takeUntil((read) => read.kind === "missing" || read.status !== "running"));
++        await runtime
++          .runPromise(
++            reads.pipe(
++              Stream.runForEach((read) =>
++                Effect.gen(function* () {
++                  if (res.destroyed) return yield* Effect.interrupt;
++                  if (read.kind === "missing") {
++                    sendEvent(res, "missing", { turnId });
++                    return;
++                  }
++                  for (const chunk of read.chunks) {
++                    position = Math.max(position, chunk.seq);
++                    sendEvent(res, "delta", {
++                      type: "delta",
++                      seq: chunk.seq,
++                      attemptId: chunk.attemptId,
++                      text: chunk.text,
++                    } satisfies DeliveryEvent);
++                  }
++                  if (read.status && read.status !== "running") {
++                    sendEvent(res, "status", {
++                      type: "status",
++                      status: read.status,
++                      text: read.text,
++                      attempts: read.attempts,
++                    } satisfies DeliveryEvent);
++                  }
++                }),
++              ),
++            ),
++          )
++          .catch(() => undefined);
++        if (!res.writableEnded && !res.destroyed) res.end();
++        return;
++      }
++
++      if (method === "POST" && parts[3] === "stop") {
++        const result = await runtime.runPromise(
++          Effect.gen(function* () {
++            const ownership = yield* Ownership;
++            return yield* ownership.stop(turnId);
++          }),
++        );
++        if (result.kind === "not_owner") return json(res, 409, { error: "not_owner" });
++        if (result.kind === "not_found") return json(res, 404, { error: "not_found" });
++        if (result.kind === "stopped") return json(res, 200, { stopped: true, status: "stopped" });
++        return json(res, 200, { stopped: false, status: result.status });
++      }
++
++      if (method === "POST" && (parts[3] === "retry" || parts[3] === "regenerate")) {
++        const result = await runtime.runPromise(
++          Effect.gen(function* () {
++            const ownership = yield* Ownership;
++            return yield* parts[3] === "retry"
++              ? ownership.retry(turnId)
++              : ownership.regenerate(turnId);
++          }),
++        );
++        if (result.kind === "not_owner") return json(res, 409, { error: "not_owner" });
++        if (result.kind === "not_found") return json(res, 404, { error: "not_found" });
++        if (result.kind === "invalid")
++          return json(res, 409, { error: "invalid_transition", status: result.status });
++        return json(res, 200, {
++          turnId: result.turnId,
++          attemptId: result.attemptId,
++          attemptNumber: result.attemptNumber,
++        });
++      }
++    }
++
++    if (method === "POST" && url.pathname === "/api/debug/append") {
++      let input;
++      try {
++        input = decodeAppendInput(await readBody(req));
++      } catch {
++        return json(res, 400, { error: "invalid_append" });
++      }
++      const outcome = await runtime.runPromise(
++        Effect.gen(function* () {
++          const ownership = yield* Ownership;
++          return yield* ownership.append(input);
++        }),
++      );
++      return json(res, 200, { outcome });
++    }
++
++    if (method === "POST" && url.pathname === "/api/debug/lease/pause") {
++      const body = (await readBody(req)) as { paused?: boolean };
++      await runtime.runPromise(
++        Effect.gen(function* () {
++          const ownership = yield* Ownership;
++          return yield* ownership.pauseLease(body.paused === true);
++        }),
++      );
++      return json(res, 200, { paused: body.paused === true });
++    }
++
++    if (method === "POST" && url.pathname === "/api/debug/lease/expire") {
++      await runtime.runPromise(
++        Effect.gen(function* () {
++          const ownership = yield* Ownership;
++          return yield* ownership.expireLease;
++        }),
++      );
++      return json(res, 200, { expired: true });
++    }
++
++    return json(res, 404, { error: "not_found" });
++  } catch (error) {
++    console.error("request failed", error);
++    if (!res.headersSent) json(res, 500, { error: "internal" });
++    else if (!res.destroyed) res.end();
++  }
++});
++
++server.listen(Number(arg("port", "0")), "127.0.0.1");
++await once(server, "listening");
++const address = server.address();
++if (!address || typeof address === "string") throw new Error("No TCP listener");
++const health = await runtime.runPromise(
++  Effect.gen(function* () {
++    const ownership = yield* Ownership;
++    return yield* ownership.health;
++  }),
++);
++
++console.log(
++  `READY ${JSON.stringify({
++    url: `http://127.0.0.1:${address.port}`,
++    processId,
++    ownerId,
++    pid: process.pid,
++    owner: health.owner,
++    leaseOwner: health.leaseOwner,
++  })}`,
++);
++
++let closing = false;
++const shutdown = async () => {
++  if (closing) return;
++  closing = true;
++  server.close();
++  server.closeAllConnections();
++  await runtime.dispose();
++  process.exit(0);
++};
++process.on("SIGTERM", shutdown);
++process.on("SIGINT", shutdown);
+diff --git a/spikes/12-turn-ownership/transitions.test.ts b/spikes/12-turn-ownership/transitions.test.ts
+new file mode 100644
+index 0000000..8dec38b
+--- /dev/null
++++ b/spikes/12-turn-ownership/transitions.test.ts
+@@ -0,0 +1,47 @@
++import { describe, expect, it } from "vitest";
++import {
++  attemptStatuses,
++  attemptTransitions,
++  canAttempt,
++  canRetry,
++  canTurn,
++  isTerminal,
++  turnStatuses,
++  turnTransitions,
++} from "./domain.ts";
++
++describe("turn transitions", () => {
++  it("leaves running only for a terminal state", () => {
++    expect(turnTransitions.running).toEqual(["completed", "stopped", "failed", "interrupted"]);
++    for (const status of turnStatuses) {
++      if (status === "running") continue;
++      expect(turnTransitions[status].every((next) => next === "running")).toBe(true);
++    }
++  });
++
++  it("allows retry only after stopped, failed or interrupted", () => {
++    expect(turnStatuses.filter(canRetry)).toEqual(["stopped", "failed", "interrupted"]);
++    expect(canTurn("completed", "running")).toBe(false);
++    expect(canTurn("running", "running")).toBe(false);
++  });
++
++  it("treats every non-running turn as terminal for delivery", () => {
++    expect(turnStatuses.filter(isTerminal)).toEqual([
++      "completed",
++      "stopped",
++      "failed",
++      "interrupted",
++    ]);
++  });
++});
++
++describe("attempt transitions", () => {
++  it("opens once and closes once", () => {
++    expect(attemptTransitions.started).toEqual(["completed", "stopped", "failed", "interrupted"]);
++    for (const status of attemptStatuses) {
++      if (status === "started") continue;
++      expect(attemptTransitions[status]).toEqual([]);
++      expect(canAttempt(status, "started")).toBe(false);
++    }
++  });
++});
+diff --git a/spikes/12-turn-ownership/tsconfig.json b/spikes/12-turn-ownership/tsconfig.json
+new file mode 100644
+index 0000000..1fcfc7e
+--- /dev/null
++++ b/spikes/12-turn-ownership/tsconfig.json
+@@ -0,0 +1,4 @@
++{
++  "extends": "../../tsconfig.json",
++  "include": ["./*.ts"]
++}

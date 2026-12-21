@@ -1,0 +1,2359 @@
+diff --git a/spike/.gitignore b/spike/.gitignore
+new file mode 100644
+index 0000000..9e5da78
+--- /dev/null
++++ b/spike/.gitignore
+@@ -0,0 +1 @@
++results/*.sqlite
+diff --git a/spike/README.md b/spike/README.md
+new file mode 100644
+index 0000000..993b46e
+--- /dev/null
++++ b/spike/README.md
+@@ -0,0 +1,52 @@
++# Spike: Effect 4 `LanguageModel` vs `Chat`
++
++A standalone, offline experiment. It compares two ways to send the same
++conversation to a scripted provider:
++
++| Arm | How the prompt is produced |
++| --- | --- |
++| `language-model` | The app assembles the prompt from durable rows and calls `LanguageModel.generateText`. |
++| `chat` | The app rebuilds `Chat.fromPrompt` from durable rows, calls `chat.generateText`, and reads its in-memory history. |
++
++Both arms use the same scripted provider Layers, the same SQLite rows, the same
++budget and the same assertions. The provider records the exact normalized
++`ProviderOptions.prompt` it received.
++
++## Run
++
++From the clone root:
++
++```sh
++just setup
++cd spike
++npm run check
++npm run spike
++```
++
++`npm run spike` runs four child processes: `before` and `after` for each arm.
++The `after` phases are new processes with fresh Effect runtimes, reopening the
++same SQLite files. It exits non-zero if any check fails and writes
++`results/evidence.json`.
++
++```sh
++npm run clean   # remove results/
++```
++
++Node 26 is required. The spike imports `effect@4.2.1` from the workspace root
++and uses Node's built-in `node:sqlite`. It makes no network or live-model calls.
++
++## Layout
++
++| Path | Purpose |
++| --- | --- |
++| `src/catalog.ts` | Three synthetic models with capabilities and list prices. |
++| `src/provider.ts` | Scripted `LanguageModel` Layers, provider input capture, capability refusals, transient failure, reported/missing/zero usage. |
++| `src/prompt.ts` | Prompt normalization, estimation, budget trimming, side snapshot prompts. |
++| `src/store.ts` | SQLite rows for conversations, preferences, turns, attempts, snapshots and side questions. |
++| `src/app.ts` | `App` service, model resolution, send/retry/image/snapshot/side/control operations. |
++| `src/scenario.ts` | The two phases, assertions and negative controls. |
++| `src/main.ts` | One phase in one process. |
++| `scripts/run.mjs` | Four-process driver, cross-arm comparison and evidence output. |
++
++`results/evidence.json` is the machine-readable record. `results/*.sqlite` are
++disposable databases and are ignored by Git.
+diff --git a/spike/package.json b/spike/package.json
+new file mode 100644
+index 0000000..874ac9c
+--- /dev/null
++++ b/spike/package.json
+@@ -0,0 +1,10 @@
++{
++  "name": "smartex-spike-language-model",
++  "private": true,
++  "type": "module",
++  "scripts": {
++    "check": "tsc --noEmit -p tsconfig.json",
++    "spike": "node scripts/run.mjs",
++    "clean": "node scripts/run.mjs --clean"
++  }
++}
+diff --git a/spike/scripts/run.mjs b/spike/scripts/run.mjs
+new file mode 100644
+index 0000000..ddb01ac
+--- /dev/null
++++ b/spike/scripts/run.mjs
+@@ -0,0 +1,116 @@
++import { spawn } from "node:child_process";
++import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { dirname, join, resolve } from "node:path";
++import { fileURLToPath } from "node:url";
++
++const here = dirname(fileURLToPath(import.meta.url));
++const spike = resolve(here, "..");
++const results = join(spike, "results");
++const clean = process.argv.includes("--clean");
++
++if (clean) {
++  rmSync(results, { recursive: true, force: true });
++  process.stdout.write("removed results/\n");
++  process.exit(0);
++}
++
++mkdirSync(results, { recursive: true });
++for (const name of ["lm-before.json", "lm-after.json", "chat-before.json", "chat-after.json"]) {
++  const path = join(results, name);
++  if (existsSync(path)) rmSync(path);
++}
++for (const name of ["lm.sqlite", "chat.sqlite"]) {
++  const path = join(results, name);
++  if (existsSync(path)) rmSync(path);
++}
++
++const runPhase = (arm, phase) =>
++  new Promise((resolvePromise, reject) => {
++    const out = join(results, `${arm === "language-model" ? "lm" : "chat"}-${phase}.json`);
++    const db = join(results, `${arm === "language-model" ? "lm" : "chat"}.sqlite`);
++    const child = spawn(process.execPath, [join(spike, "src", "main.ts"), arm, phase, db, out], {
++      stdio: "inherit",
++      cwd: spike,
++    });
++    child.once("exit", (code) => {
++      if (code !== 0) reject(new Error(`${arm} ${phase} exited ${code}`));
++      else resolvePromise(JSON.parse(readFileSync(out, "utf8")));
++    });
++    child.once("error", reject);
++  });
++
++const normalize = (call) => ({
++  kind: call.kind,
++  model: call.model,
++  format: call.format,
++  messages: call.messages,
++  hasImage: call.hasImage,
++  usage: call.usage,
++  finishReason: call.finishReason,
++  errorTag: call.errorTag,
++});
++
++const checks = [];
++const check = (name, pass, detail) => checks.push({ name, pass, detail });
++
++try {
++  const lmBefore = await runPhase("language-model", "before");
++  const chatBefore = await runPhase("chat", "before");
++  const lmAfter = await runPhase("language-model", "after");
++  const chatAfter = await runPhase("chat", "after");
++
++  const phases = [
++    ["before", lmBefore, chatBefore],
++    ["after", lmAfter, chatAfter],
++  ];
++  for (const [phase, lm, chat] of phases) {
++    for (const item of lm.checks) check(`lm ${phase}: ${item.name}`, item.pass, item.detail);
++    for (const item of chat.checks) check(`chat ${phase}: ${item.name}`, item.pass, item.detail);
++    const lmCalls = lm.captures.map(normalize);
++    const chatCalls = chat.captures.map(normalize);
++    check(
++      `${phase}: both arms sent the same provider input`,
++      JSON.stringify(lmCalls) === JSON.stringify(chatCalls),
++      `${lmCalls.length} vs ${chatCalls.length} calls`,
++    );
++    const lmSummary = lm.observations.summary;
++    const chatSummary = chat.observations.summary;
++    check(
++      `${phase}: both arms stored the same durable summary`,
++      JSON.stringify(lmSummary) === JSON.stringify(chatSummary),
++      `${lmSummary?.turns?.length} vs ${chatSummary?.turns?.length} turns`,
++    );
++  }
++
++  const evidence = {
++    generatedAt: new Date().toISOString(),
++    node: process.version,
++    spike: "Effect 4 LanguageModel vs Chat",
++    phases: {
++      "language-model": { before: lmBefore, after: lmAfter },
++      chat: { before: chatBefore, after: chatAfter },
++    },
++    checks,
++    sourceLines: Object.fromEntries(
++      ["app.ts", "prompt.ts", "provider.ts", "store.ts", "scenario.ts", "usage.ts"].map((file) => [
++        file,
++        readFileSync(join(spike, "src", file), "utf8").split("\n").length,
++      ]),
++    ),
++  };
++  writeFileSync(join(results, "evidence.json"), JSON.stringify(evidence, null, 2));
++
++  const failed = checks.filter((item) => !item.pass);
++  for (const item of checks)
++    process.stdout.write(
++      `${item.pass ? "PASS" : "FAIL"}  ${item.name}${item.pass ? "" : `  (${item.detail})`}\n`,
++    );
++  process.stdout.write(`\n${checks.length - failed.length}/${checks.length} checks passed\n`);
++  process.stdout.write(`evidence: ${join(results, "evidence.json")}\n`);
++  if (failed.length > 0) process.exitCode = 1;
++} catch (error) {
++  process.stderr.write(
++    `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
++  );
++  process.exitCode = 1;
++}
+diff --git a/spike/src/app.ts b/spike/src/app.ts
+new file mode 100644
+index 0000000..420f658
+--- /dev/null
++++ b/spike/src/app.ts
+@@ -0,0 +1,473 @@
++import { Chat, LanguageModel, Prompt } from "effect/ai";
++import { Cause, Context, DateTime, Effect, Exit, Layer, Option, Ref } from "effect";
++import { modelById, models, resolveModel } from "./catalog.ts";
++import {
++  assembleMessages,
++  contextMessages,
++  estimateTokens,
++  fitToBudget,
++  sideMessages,
++  toPrompt,
++} from "./prompt.ts";
++import { modelLayer, ProviderLog } from "./provider.ts";
++import { Store } from "./store.ts";
++import type { Arm, CapturedCall, Message, SideView, SnapshotView, Summary } from "./types.ts";
++import { missingUsage, usageRecord } from "./usage.ts";
++
++export interface SendResult {
++  readonly turnId: number;
++  readonly status: "complete" | "failed";
++  readonly answer: string | null;
++  readonly errorTag: string | null;
++  readonly resolvedModel: string;
++  readonly modelSource: "pin" | "default";
++  readonly attemptId: number;
++  readonly droppedTurns: number;
++  readonly estimatedInputTokens: number;
++  readonly budgetTokens: number;
++  readonly overBudget: boolean;
++  readonly chatHistoryLength: number | null;
++}
++
++interface CallInput {
++  readonly messages: ReadonlyArray<Message>;
++  readonly historyMessages: ReadonlyArray<Message>;
++  readonly prompt: Prompt.Prompt;
++  readonly userPrompt: Prompt.RawInput;
++}
++
++export interface AppService {
++  readonly init: Effect.Effect<number>;
++  readonly createConversation: (title: string, pinnedModel: string | null) => Effect.Effect<number>;
++  readonly findConversation: (title: string) => Effect.Effect<number | null>;
++  readonly setDefaultModel: (model: string) => Effect.Effect<void>;
++  readonly getDefaultModel: Effect.Effect<string>;
++  readonly setInstructions: (text: string) => Effect.Effect<void>;
++  readonly getInstructions: Effect.Effect<string>;
++  readonly send: (
++    conversationId: number,
++    text: string,
++    options?: { readonly budgetTokens?: number },
++  ) => Effect.Effect<SendResult>;
++  readonly retry: (turnId: number) => Effect.Effect<SendResult>;
++  readonly sendImage: (conversationId: number, text: string) => Effect.Effect<SendResult>;
++  readonly captureSnapshot: (conversationId: number) => Effect.Effect<SnapshotView>;
++  readonly askSide: (
++    conversationId: number,
++    snapshotId: number,
++    question: string,
++    budgetTokens?: number,
++  ) => Effect.Effect<SideView>;
++  readonly summary: (conversationId: number) => Effect.Effect<Summary>;
++  readonly side: (conversationId: number) => Effect.Effect<ReadonlyArray<SideView>>;
++  readonly lastSnapshot: (conversationId: number) => Effect.Effect<SnapshotView | null>;
++  readonly controlLeak: (
++    conversationId: number,
++    marker: string,
++  ) => Effect.Effect<{
++    readonly caught: boolean;
++    readonly guardCaught: boolean;
++    readonly capture: CapturedCall | null;
++    readonly lastUserTexts: ReadonlyArray<string>;
++  }>;
++  readonly captures: Effect.Effect<ReadonlyArray<CapturedCall>>;
++}
++
++const timestamp = DateTime.now.pipe(Effect.map(DateTime.formatIso));
++
++const describeFailure = (cause: Cause.Cause<unknown>): { tag: string; message: string } => {
++  const found = Cause.findErrorOption(cause);
++  if (Option.isSome(found)) {
++    const value = found.value as {
++      readonly _tag?: string;
++      readonly message?: string;
++      readonly reason?: { readonly _tag?: string };
++    };
++    if (value._tag === "AiError" && value.reason?._tag !== undefined)
++      return { tag: value.reason._tag, message: value.message ?? value.reason._tag };
++    if (value._tag !== undefined) return { tag: value._tag, message: value.message ?? value._tag };
++  }
++  return { tag: "Defect", message: Cause.pretty(cause) };
++};
++
++export class App extends Context.Service<App, AppService>()("spike/App") {
++  static layer = (arm: Arm) =>
++    Layer.effect(
++      App,
++      Effect.gen(function* () {
++        const store = yield* Store;
++        const log = yield* ProviderLog;
++        const logLayer = Layer.succeed(ProviderLog, log);
++        const layers = new Map(
++          models.map((model) => [model.id, modelLayer(model).pipe(Layer.provide(logLayer))]),
++        );
++        const layerFor = (id: string) => {
++          const layer = layers.get(id);
++          if (layer === undefined) throw new Error(`No provider layer for ${id}`);
++          return layer;
++        };
++
++        const callModel = (spec: ReturnType<typeof modelById>, input: CallInput) =>
++          Effect.gen(function* () {
++            const layer = layerFor(spec.id);
++            if (arm === "language-model") {
++              const response = yield* LanguageModel.generateText({ prompt: input.prompt }).pipe(
++                Effect.provide(layer),
++              );
++              return {
++                text: response.text,
++                usage: response.usage,
++                finishReason: response.finishReason,
++                chatHistoryLength: null as number | null,
++              };
++            }
++            const chat = yield* Chat.fromPrompt(toPrompt(input.historyMessages));
++            const response = yield* chat
++              .generateText({ prompt: input.userPrompt })
++              .pipe(Effect.provide(layer));
++            const history = yield* Ref.get(chat.history);
++            return {
++              text: response.text,
++              usage: response.usage,
++              finishReason: response.finishReason,
++              chatHistoryLength: history.content.length,
++            };
++          });
++
++        const runAttempt = (params: {
++          readonly turnId: number;
++          readonly spec: ReturnType<typeof modelById>;
++          readonly input: CallInput;
++          readonly estimate: number;
++          readonly now: string;
++        }) =>
++          Effect.gen(function* () {
++            const attemptId = yield* store.startAttempt(
++              params.turnId,
++              "main",
++              params.spec.id,
++              params.estimate,
++              params.now,
++            );
++            const exit = yield* callModel(params.spec, params.input).pipe(Effect.exit);
++            if (Exit.isSuccess(exit)) {
++              const usage = usageRecord(exit.value.usage, params.spec);
++              yield* store.finishAttempt(attemptId, {
++                status: "ok",
++                errorTag: null,
++                errorMessage: null,
++                usage,
++              });
++              yield* store.finishTurn(params.turnId, "complete", exit.value.text);
++              return {
++                attemptId,
++                status: "complete" as const,
++                answer: exit.value.text,
++                errorTag: null,
++                chatHistoryLength: exit.value.chatHistoryLength,
++              };
++            }
++            const failure = describeFailure(exit.cause);
++            yield* store.finishAttempt(attemptId, {
++              status: "failed",
++              errorTag: failure.tag,
++              errorMessage: failure.message,
++              usage: missingUsage,
++            });
++            yield* store.finishTurn(params.turnId, "failed", null);
++            return {
++              attemptId,
++              status: "failed" as const,
++              answer: null,
++              errorTag: failure.tag,
++              chatHistoryLength: null,
++            };
++          });
++
++        const send = (
++          conversationId: number,
++          text: string,
++          options?: { readonly budgetTokens?: number },
++        ) =>
++          Effect.gen(function* () {
++            const conversation = yield* store.getConversation(conversationId);
++            const defaultModel = yield* store.getDefaultModel();
++            const resolved = resolveModel(conversation.modelId, defaultModel);
++            const spec = modelById(resolved.model);
++            const instructions = yield* store.getInstructions();
++            const turns = yield* store.completeTurns(conversationId);
++            const budgetTokens = options?.budgetTokens ?? 4000;
++            const assembly = fitToBudget(assembleMessages(turns, instructions, text), budgetTokens);
++            const now = yield* timestamp;
++            const turnId = yield* store.beginTurn(
++              conversationId,
++              text,
++              resolved.model,
++              resolved.source,
++              now,
++            );
++            const result = yield* runAttempt({
++              turnId,
++              spec,
++              input: {
++                messages: assembly.messages,
++                historyMessages: assembly.historyMessages,
++                prompt: toPrompt(assembly.messages),
++                userPrompt: text,
++              },
++              estimate: assembly.estimatedInputTokens,
++              now,
++            });
++            return {
++              turnId,
++              status: result.status,
++              answer: result.answer,
++              errorTag: result.errorTag,
++              resolvedModel: resolved.model,
++              modelSource: resolved.source,
++              attemptId: result.attemptId,
++              droppedTurns: assembly.droppedTurns,
++              estimatedInputTokens: assembly.estimatedInputTokens,
++              budgetTokens,
++              overBudget: assembly.overBudget,
++              chatHistoryLength: result.chatHistoryLength,
++            };
++          });
++
++        const retry = (turnId: number) =>
++          Effect.gen(function* () {
++            const turn = yield* store.getTurn(turnId);
++            if (turn.status !== "failed") throw new Error("Retry requires a failed turn");
++            const instructions = yield* store.getInstructions();
++            const turns = yield* store.completeTurns(turn.conversationId);
++            const assembly = fitToBudget(
++              assembleMessages(turns, instructions, turn.userText),
++              4000,
++            );
++            const spec = modelById(turn.resolvedModel);
++            const now = yield* timestamp;
++            const result = yield* runAttempt({
++              turnId,
++              spec,
++              input: {
++                messages: assembly.messages,
++                historyMessages: assembly.historyMessages,
++                prompt: toPrompt(assembly.messages),
++                userPrompt: turn.userText,
++              },
++              estimate: assembly.estimatedInputTokens,
++              now,
++            });
++            return {
++              turnId,
++              status: result.status,
++              answer: result.answer,
++              errorTag: result.errorTag,
++              resolvedModel: turn.resolvedModel,
++              modelSource: turn.modelSource,
++              attemptId: result.attemptId,
++              droppedTurns: assembly.droppedTurns,
++              estimatedInputTokens: assembly.estimatedInputTokens,
++              budgetTokens: 4000,
++              overBudget: assembly.overBudget,
++              chatHistoryLength: result.chatHistoryLength,
++            };
++          });
++
++        const sendImage = (conversationId: number, text: string) =>
++          Effect.gen(function* () {
++            const conversation = yield* store.getConversation(conversationId);
++            const defaultModel = yield* store.getDefaultModel();
++            const resolved = resolveModel(conversation.modelId, defaultModel);
++            const spec = modelById(resolved.model);
++            const instructions = yield* store.getInstructions();
++            const turns = yield* store.completeTurns(conversationId);
++            const placeholder = `${text} [image/png]`;
++            const assembly = fitToBudget(assembleMessages(turns, instructions, placeholder), 4000);
++            const imageUser = Prompt.makeMessage("user", {
++              content: [
++                Prompt.makePart("text", { text }),
++                Prompt.makePart("file", { mediaType: "image/png", data: "c3ludGhldGlj" }),
++              ],
++            });
++            const prompt = Prompt.fromMessages([
++              ...toPrompt(assembly.historyMessages).content,
++              imageUser,
++            ]);
++            const now = yield* timestamp;
++            const turnId = yield* store.beginTurn(
++              conversationId,
++              placeholder,
++              resolved.model,
++              resolved.source,
++              now,
++            );
++            const result = yield* runAttempt({
++              turnId,
++              spec,
++              input: {
++                messages: [...assembly.historyMessages, { role: "user", text: placeholder }],
++                historyMessages: assembly.historyMessages,
++                prompt,
++                userPrompt: Prompt.fromMessages([imageUser]),
++              },
++              estimate: estimateTokens(assembly.messages) + 100,
++              now,
++            });
++            return {
++              turnId,
++              status: result.status,
++              answer: result.answer,
++              errorTag: result.errorTag,
++              resolvedModel: resolved.model,
++              modelSource: resolved.source,
++              attemptId: result.attemptId,
++              droppedTurns: assembly.droppedTurns,
++              estimatedInputTokens: estimateTokens(assembly.messages) + 100,
++              budgetTokens: 4000,
++              overBudget: assembly.overBudget,
++              chatHistoryLength: result.chatHistoryLength,
++            };
++          });
++
++        const captureSnapshot = (conversationId: number) =>
++          Effect.gen(function* () {
++            const conversation = yield* store.getConversation(conversationId);
++            const defaultModel = yield* store.getDefaultModel();
++            const resolved = resolveModel(conversation.modelId, defaultModel);
++            const instructions = yield* store.getInstructions();
++            const turns = yield* store.completeTurns(conversationId);
++            const messages = contextMessages(turns, instructions);
++            const now = yield* timestamp;
++            const id = yield* store.saveSnapshot(
++              conversationId,
++              turns.at(-1)?.ordinal ?? 0,
++              resolved.model,
++              instructions,
++              messages,
++              now,
++            );
++            return yield* store.getSnapshot(id);
++          });
++
++        const askSide = (
++          conversationId: number,
++          snapshotId: number,
++          question: string,
++          budgetTokens = 1000,
++        ) =>
++          Effect.gen(function* () {
++            const snapshot = yield* store.getSnapshot(snapshotId);
++            const spec = modelById(snapshot.model);
++            const messages = sideMessages(snapshot.messages, question);
++            const assembly = fitToBudget(messages, budgetTokens);
++            const now = yield* timestamp;
++            const exit = yield* callModel(spec, {
++              messages: assembly.messages,
++              historyMessages: assembly.historyMessages,
++              prompt: toPrompt(assembly.messages),
++              userPrompt: question,
++            }).pipe(Effect.exit);
++            const usage = Exit.isSuccess(exit) ? usageRecord(exit.value.usage, spec) : missingUsage;
++            yield* store.saveSide({
++              conversationId,
++              snapshotId,
++              question,
++              answer: Exit.isSuccess(exit) ? exit.value.text : null,
++              model: spec.id,
++              status: Exit.isSuccess(exit) ? "complete" : "failed",
++              estimatedInputTokens: assembly.estimatedInputTokens,
++              usage,
++              now,
++            });
++            const side = yield* store.listSide(conversationId);
++            const saved = side.at(-1);
++            if (saved === undefined) throw new Error("Side answer was not stored");
++            return saved;
++          });
++
++        const controlLeak = (conversationId: number, marker: string) =>
++          Effect.gen(function* () {
++            const conversation = yield* store.getConversation(conversationId);
++            const defaultModel = yield* store.getDefaultModel();
++            const resolved = resolveModel(conversation.modelId, defaultModel);
++            const spec = modelById(resolved.model);
++            const instructions = yield* store.getInstructions();
++            const turns = yield* store.completeTurns(conversationId);
++            const side = (yield* store.listSide(conversationId)).at(-1);
++            const messages: ReadonlyArray<Message> = [
++              ...contextMessages(turns, instructions),
++              {
++                role: "user",
++                text: "CONTROL-LEAK: simulate a shared Chat that kept the side exchange",
++              },
++              { role: "user", text: side?.question ?? marker },
++              { role: "assistant", text: side?.answer ?? marker },
++            ];
++            const before = (yield* log.entries).length;
++            yield* callModel(spec, {
++              messages,
++              historyMessages: messages,
++              prompt: toPrompt(messages),
++              userPrompt: Prompt.empty,
++            }).pipe(Effect.exit);
++            const after = yield* log.entries;
++            const capture = after[before] ?? null;
++            const caught =
++              capture !== null && capture.messages.some((message) => message.text.includes(marker));
++            const guardCaught =
++              capture === null
++                ? false
++                : (() => {
++                    try {
++                      if (capture.messages.some((message) => message.text.includes(marker)))
++                        throw new Error("leak guard caught the control");
++                      return false;
++                    } catch {
++                      return true;
++                    }
++                  })();
++            return {
++              caught,
++              guardCaught,
++              capture,
++              lastUserTexts:
++                capture === null
++                  ? []
++                  : capture.messages
++                      .filter((message) => message.role === "user")
++                      .map((message) => message.text),
++            };
++          });
++
++        return App.of({
++          init: store.sweepRunning(),
++          createConversation: (title, pinnedModel) =>
++            timestamp.pipe(
++              Effect.flatMap((now) => store.createConversation(title, pinnedModel, now)),
++            ),
++          findConversation: (title) =>
++            store.findConversation(title).pipe(Effect.map((row) => row?.id ?? null)),
++          setDefaultModel: store.setDefaultModel,
++          getDefaultModel: store.getDefaultModel(),
++          setInstructions: store.setInstructions,
++          getInstructions: store.getInstructions(),
++          send,
++          retry,
++          sendImage,
++          captureSnapshot,
++          askSide,
++          summary: store.summary,
++          side: store.listSide,
++          lastSnapshot: store.latestSnapshot,
++          controlLeak,
++          captures: log.entries,
++        });
++      }),
++    );
++}
++
++export const runtimeLayer = (arm: Arm, filename: string, phase: string) =>
++  App.layer(arm).pipe(
++    Layer.provide(Layer.merge(Store.layer(filename), ProviderLog.layer(phase, arm))),
++  );
+diff --git a/spike/src/catalog.ts b/spike/src/catalog.ts
+new file mode 100644
+index 0000000..6677275
+--- /dev/null
++++ b/spike/src/catalog.ts
+@@ -0,0 +1,54 @@
++import type { ModelSpec, Prices } from "./types.ts";
++
++const listPrices = (
++  input: number,
++  output: number,
++  cacheRead: number,
++  cacheWrite: number,
++): Prices => ({
++  inputPerMTok: input,
++  outputPerMTok: output,
++  cacheReadPerMTok: cacheRead,
++  cacheWritePerMTok: cacheWrite,
++});
++
++/**
++ * Three synthetic models with deliberately different capabilities and prices.
++ * The conversation pins `scribe-large`; the install default starts as
++ * `scribe-small` and is changed to `scribe-vision` after the restart.
++ */
++export const models: ReadonlyArray<ModelSpec> = [
++  {
++    id: "scribe-small",
++    label: "Scribe Small",
++    capabilities: { text: true, structuredOutput: false, imageInput: false },
++    prices: listPrices(3, 15, 1, 4),
++  },
++  {
++    id: "scribe-large",
++    label: "Scribe Large",
++    capabilities: { text: true, structuredOutput: true, imageInput: false },
++    prices: listPrices(5, 25, 2, 6),
++  },
++  {
++    id: "scribe-vision",
++    label: "Scribe Vision",
++    capabilities: { text: true, structuredOutput: true, imageInput: true },
++    prices: listPrices(4, 20, 1, 5),
++  },
++];
++
++export const modelById = (id: string): ModelSpec => {
++  const model = models.find((candidate) => candidate.id === id);
++  if (model === undefined) throw new Error(`Unknown model: ${id}`);
++  return model;
++};
++
++/** The conversation pin wins; otherwise the install default answers. */
++export const resolveModel = (
++  pinnedModel: string | null,
++  defaultModel: string,
++): { model: string; source: "pin" | "default" } =>
++  pinnedModel === null
++    ? { model: defaultModel, source: "default" }
++    : { model: pinnedModel, source: "pin" };
+diff --git a/spike/src/main.ts b/spike/src/main.ts
+new file mode 100644
+index 0000000..8e02cfa
+--- /dev/null
++++ b/spike/src/main.ts
+@@ -0,0 +1,43 @@
++import { Effect } from "effect";
++import { writeFileSync, mkdirSync } from "node:fs";
++import { dirname } from "node:path";
++import { App, runtimeLayer } from "./app.ts";
++import { runAfter, runBefore, type PhaseResult } from "./scenario.ts";
++import type { Arm } from "./types.ts";
++
++const [armName, phase, filename, out] = process.argv.slice(2);
++const arms: ReadonlyArray<Arm> = ["language-model", "chat"];
++if (
++  armName === undefined ||
++  phase === undefined ||
++  filename === undefined ||
++  out === undefined ||
++  !arms.includes(armName as Arm) ||
++  (phase !== "before" && phase !== "after")
++) {
++  console.error(
++    "usage: node src/main.ts <language-model|chat> <before|after> <sqlite-file> <output-json>",
++  );
++  process.exit(2);
++}
++
++const arm = armName as Arm;
++const program: Effect.Effect<PhaseResult, never, App> =
++  phase === "before" ? runBefore(arm) : runAfter(arm);
++
++try {
++  const result: PhaseResult = await Effect.runPromise(
++    program.pipe(Effect.provide(runtimeLayer(arm, filename, phase))),
++  );
++  mkdirSync(dirname(out), { recursive: true });
++  writeFileSync(out, JSON.stringify(result, null, 2));
++  const failed = result.checks.filter((item) => !item.pass);
++  process.stdout.write(
++    `${arm} ${phase}: ${result.checks.length - failed.length}/${result.checks.length} checks passed, ${result.captures.length} provider calls, pid ${process.pid}\n`,
++  );
++  if (failed.length > 0) process.exitCode = 1;
++} catch (error) {
++  const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
++  process.stderr.write(JSON.stringify({ arm, phase, error: message }) + "\n");
++  process.exitCode = 1;
++}
+diff --git a/spike/src/prompt.ts b/spike/src/prompt.ts
+new file mode 100644
+index 0000000..b1bd068
+--- /dev/null
++++ b/spike/src/prompt.ts
+@@ -0,0 +1,138 @@
++import { Prompt } from "effect/ai";
++import type { Message, Role } from "./types.ts";
++
++export const BASE_SYSTEM =
++  "You are SmartEx's scripted test assistant. Answer from the prompt only.";
++
++export const systemText = (instructions: string): string =>
++  instructions.trim() === ""
++    ? BASE_SYSTEM
++    : `${BASE_SYSTEM}\n\nPersonalization: ${instructions.trim()}`;
++
++/** Effect's prompt messages may carry a string or typed parts. Normalize both. */
++export const normalizePrompt = (prompt: Prompt.Prompt): ReadonlyArray<Message> =>
++  prompt.content.map((message) => ({
++    role: message.role as Role,
++    text:
++      typeof message.content === "string"
++        ? message.content
++        : message.content
++            .map((part) =>
++              part.type === "text"
++                ? part.text
++                : part.type === "file"
++                  ? `<file:${part.mediaType}>`
++                  : `<${part.type}>`,
++            )
++            .join("\n"),
++  }));
++
++export const hasImagePart = (prompt: Prompt.Prompt): boolean =>
++  prompt.content.some(
++    (message) =>
++      typeof message.content !== "string" && message.content.some((part) => part.type === "file"),
++  );
++
++export const toPrompt = (messages: ReadonlyArray<Message>): Prompt.Prompt =>
++  Prompt.fromMessages(
++    messages.map((message) =>
++      message.role === "system"
++        ? Prompt.makeMessage("system", { content: message.text })
++        : Prompt.makeMessage(message.role, {
++            content: [Prompt.makePart("text", { text: message.text })],
++          }),
++    ),
++  );
++
++/** The app's pre-call estimate. It is deliberately not the provider's count. */
++export const estimateTokens = (messages: ReadonlyArray<Message>): number =>
++  messages.reduce((total, message) => total + Math.ceil(message.text.length / 4) + 4, 0);
++
++export interface Assembly {
++  /** The full provider input, including the current user message. */
++  readonly messages: ReadonlyArray<Message>;
++  /** The same input without the current user message, for `Chat.fromPrompt`. */
++  readonly historyMessages: ReadonlyArray<Message>;
++  readonly userMessage: Message;
++  readonly budgetTokens: number;
++  readonly droppedTurns: number;
++  readonly estimatedInputTokens: number;
++  readonly overBudget: boolean;
++}
++
++/**
++ * Keep the system message and the current user message, drop the oldest
++ * completed turns first, and report what was dropped. Durable rows are never
++ * changed by this function.
++ */
++export const fitToBudget = (messages: ReadonlyArray<Message>, budgetTokens: number): Assembly => {
++  const system = messages[0];
++  const user = messages[messages.length - 1];
++  if (system === undefined || user === undefined)
++    throw new Error("A prompt needs a system message and a current user message");
++  const history = messages.slice(1, -1);
++  let start = 0;
++  while (
++    estimateTokens([system, ...history.slice(start), user]) > budgetTokens &&
++    start + 2 <= history.length
++  )
++    start += 2;
++  const kept = [system, ...history.slice(start), user];
++  return {
++    messages: kept,
++    historyMessages: kept.slice(0, -1),
++    userMessage: user,
++    budgetTokens,
++    droppedTurns: start / 2,
++    estimatedInputTokens: estimateTokens(kept),
++    overBudget: estimateTokens(kept) > budgetTokens,
++  };
++};
++
++/** Messages built from durable complete turns, without a current user message. */
++export const contextMessages = (
++  turns: ReadonlyArray<{ readonly userText: string; readonly answerText: string | null }>,
++  instructions: string,
++): ReadonlyArray<Message> => [
++  { role: "system", text: systemText(instructions) },
++  ...turns.flatMap((turn): ReadonlyArray<Message> =>
++    turn.answerText === null
++      ? [{ role: "user", text: turn.userText }]
++      : [
++          { role: "user", text: turn.userText },
++          { role: "assistant", text: turn.answerText },
++        ],
++  ),
++];
++
++/** Messages built from durable complete turns, plus the current user message. */
++export const assembleMessages = (
++  turns: ReadonlyArray<{ readonly userText: string; readonly answerText: string | null }>,
++  instructions: string,
++  userText: string,
++): ReadonlyArray<Message> => [
++  ...contextMessages(turns, instructions),
++  { role: "user", text: userText },
++];
++
++export const SIDE_INSTRUCTION =
++  "Side question mode: answer this one question from the declared main snapshot. Do not use tools and do not change the main conversation.";
++
++export const sideMessages = (
++  snapshot: ReadonlyArray<Message>,
++  question: string,
++): ReadonlyArray<Message> => {
++  const [first, ...rest] = snapshot;
++  if (first === undefined) throw new Error("Snapshot is empty");
++  const system =
++    first.role === "system"
++      ? { role: "system" as const, text: `${first.text}\n\n${SIDE_INSTRUCTION}` }
++      : { role: "system" as const, text: `${BASE_SYSTEM}\n\n${SIDE_INSTRUCTION}` };
++  return [system, ...(first.role === "system" ? rest : snapshot), { role: "user", text: question }];
++};
++
++export const textOf = (messages: ReadonlyArray<Message>): string =>
++  messages.map((message) => `${message.role}: ${message.text}`).join("\n");
++
++export const findMarker = (messages: ReadonlyArray<Message>, marker: string): boolean =>
++  textOf(messages).includes(marker);
+diff --git a/spike/src/provider.ts b/spike/src/provider.ts
+new file mode 100644
+index 0000000..f0198fb
+--- /dev/null
++++ b/spike/src/provider.ts
+@@ -0,0 +1,158 @@
++import { AiError, LanguageModel, Model, Response } from "effect/ai";
++import { Context, Effect, Layer, Ref, Stream } from "effect";
++import type { Arm, CapturedCall, ModelSpec, TokenUsage } from "./types.ts";
++import { hasImagePart, normalizePrompt, textOf } from "./prompt.ts";
++
++export class ProviderLog extends Context.Service<
++  ProviderLog,
++  {
++    readonly record: (
++      call: Omit<CapturedCall, "seq" | "phase" | "arm">,
++    ) => Effect.Effect<CapturedCall>;
++    readonly entries: Effect.Effect<ReadonlyArray<CapturedCall>>;
++    /** True the first time a key is seen; later calls are allowed through. */
++    readonly failOnce: (key: string) => Effect.Effect<boolean>;
++  }
++>()("spike/ProviderLog") {
++  static layer = (phase: string, arm: Arm) =>
++    Layer.effect(
++      ProviderLog,
++      Effect.gen(function* () {
++        const calls = yield* Ref.make<ReadonlyArray<CapturedCall>>([]);
++        const failures = yield* Ref.make<ReadonlySet<string>>(new Set());
++        return ProviderLog.of({
++          record: (call) =>
++            Ref.modify(calls, (current) => {
++              const recorded = { ...call, phase, arm, seq: current.length + 1 };
++              return [recorded, [...current, recorded]] as const;
++            }),
++          entries: Ref.get(calls),
++          failOnce: (key) =>
++            Ref.modify(failures, (seen) => {
++              if (seen.has(key)) return [false, seen] as const;
++              return [true, new Set(seen).add(key)] as const;
++            }),
++        });
++      }),
++    );
++}
++
++const replyFor = (model: ModelSpec, messages: ReturnType<typeof normalizePrompt>): string => {
++  const lastUser = messages.filter((message) => message.role === "user").at(-1)?.text ?? "";
++  return `${model.id} answered: ${lastUser.slice(0, 72)}`;
++};
++
++const reportedCounts = (model: ModelSpec, input: string, reply: string): TokenUsage => ({
++  // Deliberately different from the app's chars/4 estimate, so estimated and
++  // reported usage cannot be confused in the evidence.
++  inputTotal: Math.max(1, Math.ceil(input.length / 3)),
++  cacheRead: 0,
++  cacheWrite: 0,
++  outputTotal: Math.max(1, reply.split(/\s+/).length),
++});
++
++const finishUsage = (counts: TokenUsage): Response.Usage =>
++  new Response.Usage({
++    inputTokens: {
++      total: counts.inputTotal,
++      cacheRead: counts.cacheRead,
++      cacheWrite: counts.cacheWrite,
++    },
++    outputTokens: { total: counts.outputTotal },
++  });
++
++const missingFinishUsage = (): Response.Usage =>
++  new Response.Usage({ inputTokens: {}, outputTokens: {} });
++
++const aiFailure = (method: string, reason: AiError.AiErrorReason) =>
++  AiError.make({ module: "ScriptedProvider", method, reason });
++
++/**
++ * One provider adapter per model. The adapter records the exact normalized
++ * provider input before it answers, refuses capabilities the model does not
++ * declare, and can fail or omit usage on request.
++ */
++export const modelLayer = (model: ModelSpec) =>
++  Model.make(
++    "scripted",
++    model.id,
++    Layer.effect(
++      LanguageModel.LanguageModel,
++      Effect.gen(function* () {
++        const log = yield* ProviderLog;
++        return yield* LanguageModel.make({
++          generateText: (options) =>
++            Effect.gen(function* () {
++              const messages = normalizePrompt(options.prompt);
++              const input = textOf(messages);
++              const lastUser =
++                messages.filter((message) => message.role === "user").at(-1)?.text ?? "";
++              const kind = messages.some(
++                (message) =>
++                  message.role === "system" && message.text.includes("Side question mode"),
++              )
++                ? "side"
++                : "main";
++              const format = options.responseFormat.type;
++              const base = {
++                kind: kind as "main" | "side",
++                model: model.id,
++                format: format as "text" | "json",
++                messages,
++                hasImage: hasImagePart(options.prompt),
++              };
++
++              const refuse = (reason: AiError.AiErrorReason) =>
++                Effect.gen(function* () {
++                  yield* log.record({
++                    ...base,
++                    usage: null,
++                    finishReason: null,
++                    errorTag: reason._tag,
++                  });
++                  return yield* aiFailure("generateText", reason);
++                });
++
++              if (base.hasImage && !model.capabilities.imageInput)
++                return yield* refuse(
++                  new AiError.InvalidUserInputError({
++                    description: `model ${model.id} does not accept image input`,
++                  }),
++                );
++              if (format === "json" && !model.capabilities.structuredOutput)
++                return yield* refuse(
++                  new AiError.InvalidRequestError({
++                    parameter: "responseFormat",
++                    constraint: "this model does not support structured output",
++                  }),
++                );
++              // A rate limit is transient: the same request fails once, then succeeds.
++              if (lastUser.includes("FAIL:") && (yield* log.failOnce(lastUser)))
++                return yield* refuse(new AiError.RateLimitError({}));
++
++              const reply = replyFor(model, messages);
++              const counts = lastUser.includes("[usage:none]")
++                ? null
++                : lastUser.includes("[usage:zero]")
++                  ? { inputTotal: 0, cacheRead: 0, cacheWrite: 0, outputTotal: 0 }
++                  : reportedCounts(model, input, reply);
++              yield* log.record({
++                ...base,
++                usage: counts,
++                finishReason: "stop",
++                errorTag: null,
++              });
++              return [
++                { type: "text" as const, text: reply },
++                {
++                  type: "finish" as const,
++                  reason: "stop" as const,
++                  usage: counts === null ? missingFinishUsage() : finishUsage(counts),
++                },
++              ];
++            }),
++          streamText: () => Stream.empty,
++        });
++      }),
++    ),
++  );
+diff --git a/spike/src/scenario.ts b/spike/src/scenario.ts
+new file mode 100644
+index 0000000..ee91b2a
+--- /dev/null
++++ b/spike/src/scenario.ts
+@@ -0,0 +1,524 @@
++import { Effect } from "effect";
++import { App } from "./app.ts";
++import { resolveModel } from "./catalog.ts";
++import { assembleMessages, findMarker, fitToBudget, type Assembly } from "./prompt.ts";
++import type { Arm, CapturedCall, Summary } from "./types.ts";
++import { missingUsage } from "./usage.ts";
++
++export const MARKER = "SIDE-ONLY-7f3a";
++export const MAIN_TITLE = "spike-main";
++export const UNPINNED_TITLE = "spike-unpinned";
++
++export interface Check {
++  readonly name: string;
++  readonly pass: boolean;
++  readonly detail: string;
++}
++
++export interface PhaseResult {
++  readonly arm: Arm;
++  readonly phase: "before" | "after";
++  readonly checks: ReadonlyArray<Check>;
++  readonly observations: Record<string, unknown>;
++  readonly captures: ReadonlyArray<CapturedCall>;
++}
++
++const check = (checks: Array<Check>, name: string, pass: boolean, detail: string): void => {
++  checks.push({ name, pass, detail });
++};
++
++const guardBudget = (assembly: Assembly): void => {
++  if (assembly.overBudget) throw new Error("budget guard caught an over-budget prompt");
++};
++
++const caught = (run: () => void): boolean => {
++  try {
++    run();
++    return false;
++  } catch {
++    return true;
++  }
++};
++
++const mainCaptures = (captures: ReadonlyArray<CapturedCall>, needle: string) =>
++  captures.filter(
++    (call) =>
++      call.kind === "main" &&
++      call.messages.some((message) => message.role === "user" && message.text.includes(needle)),
++  );
++
++const sideCaptures = (captures: ReadonlyArray<CapturedCall>) =>
++  captures.filter((call) => call.kind === "side");
++
++const systemTextOf = (call: CapturedCall | undefined): string =>
++  call?.messages.find((message) => message.role === "system")?.text ?? "";
++
++const attemptOf = (summary: Summary, turnOrdinal: number, attemptOrdinal: number) =>
++  summary.turns
++    .find((turn) => turn.ordinal === turnOrdinal)
++    ?.attempts.find((attempt) => attempt.ordinal === attemptOrdinal);
++
++const ordered = (texts: ReadonlyArray<string>, expected: ReadonlyArray<string>): boolean => {
++  let previous = -1;
++  for (const needle of expected) {
++    const index = texts.findIndex((text, position) => position > previous && text.includes(needle));
++    if (index < 0) return false;
++    previous = index;
++  }
++  return true;
++};
++
++const userTexts = (call: CapturedCall): ReadonlyArray<string> =>
++  call.messages.filter((message) => message.role === "user").map((message) => message.text);
++
++const lastUserText = (call: CapturedCall): string => userTexts(call).at(-1) ?? "";
++
++const rolePattern = (call: CapturedCall): ReadonlyArray<string> =>
++  call.messages.map((message) => message.role);
++
++export const runBefore = (arm: Arm) =>
++  Effect.gen(function* () {
++    const app = yield* App;
++    const checks: Array<Check> = [];
++    const swept = yield* app.init;
++    const conversationId = yield* app.createConversation(MAIN_TITLE, "scribe-large");
++    yield* app.setDefaultModel("scribe-small");
++    yield* app.setInstructions("Answer in one short sentence.");
++
++    const t1 = yield* app.send(conversationId, "TURN-1: Which model answers?");
++    const t2 = yield* app.send(conversationId, "TURN-2: Keep the order.");
++    yield* app.setInstructions("Answer in exactly two words.");
++    const t3 = yield* app.send(conversationId, "TURN-3: Report no usage. [usage:none]");
++    const t4 = yield* app.send(conversationId, "TURN-4: Report zero usage. [usage:zero]");
++    const t5Failed = yield* app.send(conversationId, "FAIL: TURN-5: provider rate limit.");
++    const t5Retried = yield* app.retry(t5Failed.turnId);
++    const t6 = yield* app.send(conversationId, "TURN-6: Budget this request.", {
++      budgetTokens: 120,
++    });
++    const snapshot = yield* app.captureSnapshot(conversationId);
++    yield* app.setInstructions("PERSONALIZATION-AFTER-SNAPSHOT");
++    const side = yield* app.askSide(conversationId, snapshot.id, `${MARKER} What did TURN-2 say?`);
++    const t7 = yield* app.send(conversationId, "TURN-7: After the side question.");
++    const leakControl = yield* app.controlLeak(conversationId, MARKER);
++    const summary = yield* app.summary(conversationId);
++    const captures = yield* app.captures;
++
++    const turn1 = mainCaptures(captures, "TURN-1")[0];
++    const turn3 = mainCaptures(captures, "TURN-3")[0];
++    const turn6 = mainCaptures(captures, "TURN-6")[0];
++    const turn7 = mainCaptures(captures, "TURN-7")[0];
++    const sideCall = sideCaptures(captures)[0];
++    const failCalls = mainCaptures(captures, "FAIL: TURN-5").filter((call) =>
++      lastUserText(call).startsWith("FAIL: TURN-5"),
++    );
++
++    check(checks, "startup sweep finds no running turn", swept === 0, `swept=${swept}`);
++    check(
++      checks,
++      "install default starts small",
++      summary.defaultModel === "scribe-small",
++      summary.defaultModel,
++    );
++    check(
++      checks,
++      "pinned conversation resolves the pinned model",
++      t1.resolvedModel === "scribe-large" && t1.modelSource === "pin",
++      `${t1.resolvedModel}/${t1.modelSource}`,
++    );
++    check(
++      checks,
++      "personalization changes the next request",
++      systemTextOf(turn1).includes("Answer in one short sentence.") &&
++        systemTextOf(turn3).includes("Answer in exactly two words.") &&
++        !systemTextOf(turn3).includes("Answer in one short sentence."),
++      `turn1=${systemTextOf(turn1)} | turn3=${systemTextOf(turn3)}`,
++    );
++    const t3Attempt = attemptOf(summary, 3, 1);
++    const t4Attempt = attemptOf(summary, 4, 1);
++    check(
++      checks,
++      "missing usage stays missing, not zero",
++      t3Attempt?.usage.source === "missing" && t3Attempt.usage.costMicros === null,
++      JSON.stringify(t3Attempt?.usage),
++    );
++    check(
++      checks,
++      "reported zero usage costs zero",
++      t4Attempt?.usage.source === "reported" &&
++        t4Attempt.usage.usage.inputTotal === 0 &&
++        t4Attempt.usage.costMicros === 0,
++      JSON.stringify(t4Attempt?.usage),
++    );
++    check(
++      checks,
++      "provider failure is a typed failed attempt",
++      t5Failed.status === "failed" && t5Failed.errorTag === "RateLimitError",
++      `${t5Failed.status}/${t5Failed.errorTag}`,
++    );
++    check(
++      checks,
++      "explicit retry succeeds and counts two attempts",
++      t5Retried.status === "complete" &&
++        attemptOf(summary, 5, 1)?.status === "failed" &&
++        attemptOf(summary, 5, 2)?.status === "ok",
++      `${t5Retried.status} attempts=${summary.turns.find((turn) => turn.ordinal === 5)?.attempts.length}`,
++    );
++    check(
++      checks,
++      "budget drops oldest turns and keeps the request",
++      t6.droppedTurns > 0 &&
++        !t6.overBudget &&
++        turn6 !== undefined &&
++        userTexts(turn6).some((text) => text.includes("TURN-6")) &&
++        !userTexts(turn6).some((text) => text.includes("TURN-1")),
++      `dropped=${t6.droppedTurns} estimate=${t6.estimatedInputTokens}/${t6.budgetTokens}`,
++    );
++    check(
++      checks,
++      "reported usage is not the app estimate",
++      turn6 !== undefined &&
++        turn6.usage?.inputTotal !== undefined &&
++        turn6.usage.inputTotal !== t6.estimatedInputTokens,
++      `estimate=${t6.estimatedInputTokens} reported=${turn6?.usage?.inputTotal}`,
++    );
++    check(
++      checks,
++      "the next main request restores the durable history",
++      turn7 !== undefined &&
++        userTexts(turn7).some((text) => text.includes("TURN-1")) &&
++        userTexts(turn7).some((text) => text.includes("TURN-6")),
++      turn7 === undefined ? "no turn-7 capture" : userTexts(turn7).join(" | "),
++    );
++    check(
++      checks,
++      "snapshot is declared with its model and turn ordinal",
++      snapshot.model === "scribe-large" &&
++        snapshot.turnOrdinal === 6 &&
++        snapshot.messages.length === 13,
++      `${snapshot.model}@${snapshot.turnOrdinal} messages=${snapshot.messages.length}`,
++    );
++    check(
++      checks,
++      "side answer uses the declared snapshot, model and marker",
++      side.model === "scribe-large" &&
++        side.answer?.includes(MARKER) === true &&
++        sideCall !== undefined &&
++        sideCall.model === "scribe-large" &&
++        findMarker(sideCall.messages, MARKER) &&
++        userTexts(sideCall).some((text) => text.includes("TURN-2")) &&
++        userTexts(sideCall).some((text) => text.includes("TURN-6")) &&
++        !userTexts(sideCall).some((text) => text.includes("TURN-7")),
++      sideCall === undefined
++        ? "no side capture"
++        : `${side.model} users=${userTexts(sideCall).join(" | ")}`,
++    );
++    check(
++      checks,
++      "side prompt does not see personalization added after the snapshot",
++      sideCall !== undefined &&
++        !systemTextOf(sideCall).includes("PERSONALIZATION-AFTER-SNAPSHOT") &&
++        systemTextOf(sideCall).includes("Answer in exactly two words."),
++      systemTextOf(sideCall).slice(0, 160),
++    );
++    check(
++      checks,
++      "the next main request excludes the side exchange",
++      turn7 !== undefined && !findMarker(turn7.messages, MARKER),
++      turn7 === undefined ? "no turn-7 capture" : `marker=${findMarker(turn7.messages, MARKER)}`,
++    );
++    check(
++      checks,
++      "main personalization changed after the snapshot reaches the next request",
++      turn7 !== undefined && systemTextOf(turn7).includes("PERSONALIZATION-AFTER-SNAPSHOT"),
++      systemTextOf(turn7).slice(0, 160),
++    );
++    check(
++      checks,
++      "the failed provider attempt has no usage",
++      failCalls.length === 2 &&
++        failCalls[0]?.usage === null &&
++        failCalls[0]?.errorTag === "RateLimitError" &&
++        failCalls[1]?.usage !== null,
++      `calls=${failCalls.length} first=${failCalls[0]?.errorTag}/${failCalls[0]?.usage}`,
++    );
++    check(
++      checks,
++      "aggregate keeps missing and zero apart",
++      summary.missingUsageAttempts >= 2 &&
++        summary.zeroUsageAttempts >= 1 &&
++        summary.unknownCostAttempts === summary.missingUsageAttempts &&
++        summary.pricedAttempts + summary.missingUsageAttempts === summary.attempts &&
++        summary.knownCostMicros > 0,
++      JSON.stringify({
++        missing: summary.missingUsageAttempts,
++        zero: summary.zeroUsageAttempts,
++        unknownCost: summary.unknownCostAttempts,
++        knownCostMicros: summary.knownCostMicros,
++      }),
++    );
++
++    const instructions = yield* app.getInstructions;
++    const completeTurns = yield* app
++      .summary(conversationId)
++      .pipe(Effect.map((value) => value.turns.filter((turn) => turn.status === "complete")));
++    check(
++      checks,
++      "control: a real provider input carrying the side exchange is caught",
++      leakControl.caught &&
++        leakControl.guardCaught &&
++        leakControl.lastUserTexts.some((text) => text.includes(MARKER)),
++      `caught=${leakControl.caught} guard=${leakControl.guardCaught} capture=${leakControl.capture?.seq}`,
++    );
++
++    const over = fitToBudget(
++      assembleMessages(
++        completeTurns.map((turn) => ({ userText: turn.userText, answerText: turn.answerText })),
++        instructions,
++        "TURN-X: an over-budget control",
++      ),
++      10,
++    );
++    const budgetCaught = caught(() => guardBudget(over));
++    check(
++      checks,
++      "control: the budget guard catches an over-budget prompt",
++      budgetCaught && over.overBudget,
++      `estimate=${over.estimatedInputTokens} budget=${over.budgetTokens}`,
++    );
++
++    const pinned = resolveModel("scribe-large", "scribe-vision");
++    const unpinned = resolveModel(null, "scribe-vision");
++    check(
++      checks,
++      "control: the pin wins over a changed default",
++      pinned.model === "scribe-large" &&
++        pinned.source === "pin" &&
++        unpinned.model === "scribe-vision" &&
++        unpinned.source === "default",
++      `${pinned.model}/${pinned.source} vs ${unpinned.model}/${unpinned.source}`,
++    );
++    check(
++      checks,
++      "control: a missing usage record is not a zero cost",
++      missingUsage.costMicros === null && missingUsage.costMicros !== 0,
++      `cost=${String(missingUsage.costMicros)}`,
++    );
++
++    const observations = {
++      conversationId,
++      swept,
++      turn1,
++      t2,
++      t3,
++      t4,
++      t5Failed,
++      t5Retried,
++      t6,
++      t7,
++      snapshot,
++      side,
++      summary,
++      captures: captures.length,
++      controls: {
++        leakCaught: leakControl.caught,
++        leakGuardCaught: leakControl.guardCaught,
++        leakControlSeq: leakControl.capture?.seq ?? null,
++        leakyUserTexts: leakControl.lastUserTexts,
++        budgetCaught,
++        overBudgetEstimate: over.estimatedInputTokens,
++        overBudgetLimit: over.budgetTokens,
++      },
++    };
++    return { arm, phase: "before" as const, checks, observations, captures };
++  });
++
++export const runAfter = (arm: Arm) =>
++  Effect.gen(function* () {
++    const app = yield* App;
++    const checks: Array<Check> = [];
++    const swept = yield* app.init;
++    const found = yield* app.findConversation(MAIN_TITLE);
++    if (found === null) throw new Error("The durable conversation did not survive the restart");
++    const conversationId = found;
++    const snapshotBefore = yield* app.lastSnapshot(conversationId);
++    const sideBefore = yield* app.side(conversationId);
++    if (snapshotBefore === null)
++      throw new Error("The declared snapshot did not survive the restart");
++    yield* app.setDefaultModel("scribe-vision");
++    const t8 = yield* app.send(conversationId, "TURN-8: After restart and default change.");
++    const unpinnedId = yield* app.createConversation(UNPINNED_TITLE, null);
++    const u1 = yield* app.send(unpinnedId, "TURN-U1: Use the new default.");
++    const imageFailed = yield* app.sendImage(conversationId, "IMAGE: describe this.");
++    const imageOk = yield* app.sendImage(unpinnedId, "IMAGE: describe this too.");
++    const t9 = yield* app.send(conversationId, "TURN-9: After the image refusal.");
++    const summary = yield* app.summary(conversationId);
++    const unpinnedSummary = yield* app.summary(unpinnedId);
++    const snapshotAfter = yield* app.lastSnapshot(conversationId);
++    const sideAfter = yield* app.side(conversationId);
++    const captures = yield* app.captures;
++
++    const turn8 = mainCaptures(captures, "TURN-8")[0];
++    const unpinnedCall = mainCaptures(captures, "TURN-U1")[0];
++    const imageFailCall = mainCaptures(captures, "IMAGE: describe this.").find(
++      (call) => call.hasImage,
++    );
++    const imageOkCall = mainCaptures(captures, "IMAGE: describe this too.").find(
++      (call) => call.hasImage,
++    );
++    const turn9 = mainCaptures(captures, "TURN-9")[0];
++    const expectedTurns = [
++      "TURN-1",
++      "TURN-2",
++      "TURN-3",
++      "TURN-4",
++      "TURN-5",
++      "TURN-6",
++      "TURN-7",
++      "TURN-8",
++    ];
++
++    check(
++      checks,
++      "startup sweep finds no running turn after restart",
++      swept === 0,
++      `swept=${swept}`,
++    );
++    check(
++      checks,
++      "the install default changed after the restart",
++      summary.defaultModel === "scribe-vision",
++      summary.defaultModel,
++    );
++    check(
++      checks,
++      "the pinned conversation keeps its chosen model",
++      t8.resolvedModel === "scribe-large" &&
++        t8.modelSource === "pin" &&
++        turn8?.model === "scribe-large" &&
++        t8.resolvedModel !== summary.defaultModel,
++      `${t8.resolvedModel}/${t8.modelSource} default=${summary.defaultModel} capture=${turn8?.model}`,
++    );
++    check(
++      checks,
++      "the unpinned conversation follows the new default",
++      u1.resolvedModel === "scribe-vision" &&
++        u1.modelSource === "default" &&
++        unpinnedCall?.model === "scribe-vision",
++      `${u1.resolvedModel}/${u1.modelSource} capture=${unpinnedCall?.model}`,
++    );
++    check(
++      checks,
++      "ordered history survives the restart",
++      turn8 !== undefined &&
++        ordered(userTexts(turn8), expectedTurns) &&
++        rolePattern(turn8).length === 16 &&
++        rolePattern(turn8)
++          .slice(1)
++          .every((role, index) => role === (index % 2 === 0 ? "user" : "assistant")),
++      turn8 === undefined ? "no turn-8 capture" : userTexts(turn8).join(" | "),
++    );
++    check(
++      checks,
++      "the restarted main request still excludes the side marker",
++      captures
++        .filter((call) => call.kind === "main")
++        .every((call) => !findMarker(call.messages, MARKER)),
++      `mainCalls=${captures.filter((call) => call.kind === "main").length}`,
++    );
++    check(
++      checks,
++      "personalization survives and reaches the next request",
++      turn8 !== undefined && systemTextOf(turn8).includes("PERSONALIZATION-AFTER-SNAPSHOT"),
++      systemTextOf(turn8).slice(0, 160),
++    );
++    check(
++      checks,
++      "unsupported image capability fails without an answer",
++      imageFailed.status === "failed" &&
++        imageFailed.errorTag === "InvalidUserInputError" &&
++        imageFailCall?.hasImage === true,
++      `${imageFailed.status}/${imageFailed.errorTag}`,
++    );
++    check(
++      checks,
++      "the same image succeeds on a model that declares the capability",
++      imageOk.status === "complete" && imageOkCall?.hasImage === true,
++      `${imageOk.status}/${imageOk.errorTag}`,
++    );
++    check(
++      checks,
++      "a failed turn is excluded from later history",
++      turn9 !== undefined &&
++        userTexts(turn9).some((text) => text.includes("TURN-8")) &&
++        !userTexts(turn9).some((text) => text.includes("IMAGE:")),
++      turn9 === undefined ? "no turn-9 capture" : userTexts(turn9).join(" | "),
++    );
++    check(
++      checks,
++      "the snapshot and side answer survive the restart",
++      snapshotAfter?.id === snapshotBefore.id &&
++        sideAfter.length === sideBefore.length &&
++        sideAfter[0]?.id === sideBefore[0]?.id &&
++        sideAfter[0]?.answer === sideBefore[0]?.answer,
++      `snapshot=${snapshotAfter?.id}/${snapshotBefore.id} side=${sideAfter.length}/${sideBefore.length}`,
++    );
++    check(
++      checks,
++      "durable totals distinguish missing, zero and reported usage",
++      summary.missingUsageAttempts >= 3 &&
++        summary.zeroUsageAttempts >= 1 &&
++        summary.unknownCostAttempts === summary.missingUsageAttempts &&
++        summary.pricedAttempts + summary.missingUsageAttempts === summary.attempts &&
++        summary.knownCostMicros > 0 &&
++        summary.sideKnownCostMicros > 0 &&
++        summary.combinedKnownCostMicros === summary.knownCostMicros + summary.sideKnownCostMicros,
++      JSON.stringify({
++        attempts: summary.attempts,
++        missing: summary.missingUsageAttempts,
++        priced: summary.pricedAttempts,
++        zero: summary.zeroUsageAttempts,
++        failed: summary.failedAttempts,
++        knownCostMicros: summary.knownCostMicros,
++        sideCostMicros: summary.sideKnownCostMicros,
++        combined: summary.combinedKnownCostMicros,
++      }),
++    );
++    check(
++      checks,
++      "an unpinned conversation has its own ordered durable history",
++      unpinnedSummary.turns.filter((turn) => turn.status === "complete").length === 2 &&
++        unpinnedSummary.turns[0]?.resolvedModel === "scribe-vision",
++      `turns=${unpinnedSummary.turns.length}`,
++    );
++
++    check(
++      checks,
++      "Chat keeps history inside the call; LanguageModel passes an explicit prompt",
++      arm === "chat" ? t8.chatHistoryLength === 17 : t8.chatHistoryLength === null,
++      `chatHistoryLength=${String(t8.chatHistoryLength)}`,
++    );
++    check(
++      checks,
++      "the provider capture log is ephemeral, not durable storage",
++      captures.length < summary.attempts,
++      `captures=${captures.length} durableAttempts=${summary.attempts}`,
++    );
++
++    const observations = {
++      conversationId,
++      swept,
++      t8,
++      u1,
++      imageFailed,
++      imageOk,
++      t9,
++      summary,
++      unpinnedSummary,
++      snapshotAfter,
++      sideAfter,
++      captures: captures.length,
++      orderedUserTexts: turn8 === undefined ? [] : userTexts(turn8),
++      rolePattern: turn8 === undefined ? [] : rolePattern(turn8),
++    };
++    return { arm, phase: "after" as const, checks, observations, captures };
++  });
+diff --git a/spike/src/store.ts b/spike/src/store.ts
+new file mode 100644
+index 0000000..f8cb799
+--- /dev/null
++++ b/spike/src/store.ts
+@@ -0,0 +1,525 @@
++import { Context, Effect, Layer } from "effect";
++import { DatabaseSync } from "node:sqlite";
++import type {
++  AttemptView,
++  Message,
++  SideView,
++  SnapshotView,
++  Summary,
++  TurnView,
++  UsageRecord,
++} from "./types.ts";
++
++interface ConversationRow {
++  readonly id: number;
++  readonly title: string;
++  readonly model_id: string | null;
++}
++
++interface TurnRow {
++  readonly id: number;
++  readonly conversation_id: number;
++  readonly ordinal: number;
++  readonly user_text: string;
++  readonly answer_text: string | null;
++  readonly status: TurnView["status"];
++  readonly resolved_model: string;
++  readonly model_source: TurnView["modelSource"];
++}
++
++interface AttemptRow {
++  readonly id: number;
++  readonly turn_id: number;
++  readonly ordinal: number;
++  readonly model: string;
++  readonly status: AttemptView["status"];
++  readonly error_tag: string | null;
++  readonly estimated_input_tokens: number;
++  readonly usage_source: "reported" | "missing";
++  readonly reported_input_total: number | null;
++  readonly reported_cache_read: number | null;
++  readonly reported_cache_write: number | null;
++  readonly reported_output_total: number | null;
++  readonly cost_micros: number | null;
++}
++
++interface SideRow {
++  readonly id: number;
++  readonly snapshot_id: number;
++  readonly question: string;
++  readonly answer: string | null;
++  readonly model: string;
++  readonly status: SideView["status"];
++  readonly estimated_input_tokens: number;
++  readonly usage_source: "reported" | "missing";
++  readonly reported_input_total: number | null;
++  readonly reported_cache_read: number | null;
++  readonly reported_cache_write: number | null;
++  readonly reported_output_total: number | null;
++  readonly cost_micros: number | null;
++}
++
++interface SnapshotRow {
++  readonly id: number;
++  readonly conversation_id: number;
++  readonly turn_ordinal: number;
++  readonly model: string;
++  readonly instructions: string;
++  readonly messages_json: string;
++  readonly captured_at: string;
++}
++
++const schema = `
++CREATE TABLE IF NOT EXISTS conversation (
++  id INTEGER PRIMARY KEY AUTOINCREMENT,
++  title TEXT NOT NULL UNIQUE,
++  model_id TEXT,
++  created_at TEXT NOT NULL
++);
++CREATE TABLE IF NOT EXISTS preference (
++  key TEXT PRIMARY KEY,
++  value TEXT NOT NULL
++);
++CREATE TABLE IF NOT EXISTS turn (
++  id INTEGER PRIMARY KEY AUTOINCREMENT,
++  conversation_id INTEGER NOT NULL REFERENCES conversation(id),
++  ordinal INTEGER NOT NULL,
++  user_text TEXT NOT NULL,
++  answer_text TEXT,
++  status TEXT NOT NULL,
++  resolved_model TEXT NOT NULL,
++  model_source TEXT NOT NULL,
++  created_at TEXT NOT NULL,
++  UNIQUE(conversation_id, ordinal)
++);
++CREATE TABLE IF NOT EXISTS attempt (
++  id INTEGER PRIMARY KEY AUTOINCREMENT,
++  turn_id INTEGER NOT NULL REFERENCES turn(id),
++  ordinal INTEGER NOT NULL,
++  kind TEXT NOT NULL,
++  model TEXT NOT NULL,
++  status TEXT NOT NULL,
++  error_tag TEXT,
++  error_message TEXT,
++  estimated_input_tokens INTEGER NOT NULL,
++  usage_source TEXT NOT NULL,
++  reported_input_total INTEGER,
++  reported_cache_read INTEGER,
++  reported_cache_write INTEGER,
++  reported_output_total INTEGER,
++  cost_micros INTEGER,
++  created_at TEXT NOT NULL,
++  UNIQUE(turn_id, ordinal)
++);
++CREATE TABLE IF NOT EXISTS snapshot (
++  id INTEGER PRIMARY KEY AUTOINCREMENT,
++  conversation_id INTEGER NOT NULL REFERENCES conversation(id),
++  turn_ordinal INTEGER NOT NULL,
++  model TEXT NOT NULL,
++  instructions TEXT NOT NULL,
++  messages_json TEXT NOT NULL,
++  captured_at TEXT NOT NULL
++);
++CREATE TABLE IF NOT EXISTS side_question (
++  id INTEGER PRIMARY KEY AUTOINCREMENT,
++  conversation_id INTEGER NOT NULL REFERENCES conversation(id),
++  snapshot_id INTEGER NOT NULL REFERENCES snapshot(id),
++  question TEXT NOT NULL,
++  answer TEXT,
++  model TEXT NOT NULL,
++  status TEXT NOT NULL,
++  estimated_input_tokens INTEGER NOT NULL,
++  usage_source TEXT NOT NULL,
++  reported_input_total INTEGER,
++  reported_cache_read INTEGER,
++  reported_cache_write INTEGER,
++  reported_output_total INTEGER,
++  cost_micros INTEGER,
++  created_at TEXT NOT NULL
++);
++`;
++
++const usageOf = (row: {
++  readonly usage_source: "reported" | "missing";
++  readonly reported_input_total: number | null;
++  readonly reported_cache_read: number | null;
++  readonly reported_cache_write: number | null;
++  readonly reported_output_total: number | null;
++  readonly cost_micros: number | null;
++}): UsageRecord => ({
++  source: row.usage_source,
++  usage: {
++    inputTotal: row.reported_input_total ?? undefined,
++    cacheRead: row.reported_cache_read ?? undefined,
++    cacheWrite: row.reported_cache_write ?? undefined,
++    outputTotal: row.reported_output_total ?? undefined,
++  },
++  costMicros: row.cost_micros,
++});
++
++const attemptView = (row: AttemptRow): AttemptView => ({
++  id: Number(row.id),
++  ordinal: Number(row.ordinal),
++  model: row.model,
++  status: row.status,
++  errorTag: row.error_tag,
++  estimatedInputTokens: Number(row.estimated_input_tokens),
++  usage: usageOf(row),
++});
++
++const sideView = (row: SideRow): SideView => ({
++  id: Number(row.id),
++  snapshotId: Number(row.snapshot_id),
++  question: row.question,
++  answer: row.answer,
++  model: row.model,
++  status: row.status,
++  estimatedInputTokens: Number(row.estimated_input_tokens),
++  usage: usageOf(row),
++});
++
++const snapshotView = (row: SnapshotRow): SnapshotView => ({
++  id: Number(row.id),
++  conversationId: Number(row.conversation_id),
++  turnOrdinal: Number(row.turn_ordinal),
++  model: row.model,
++  instructions: row.instructions,
++  messages: JSON.parse(row.messages_json) as ReadonlyArray<Message>,
++  capturedAt: row.captured_at,
++});
++
++export type StoreService = ReturnType<typeof makeService>;
++
++export class Store extends Context.Service<Store, StoreService>()("spike/Store") {
++  static layer = (filename: string) =>
++    Layer.effect(
++      Store,
++      Effect.sync(() => {
++        const db = new DatabaseSync(filename);
++        db.exec("PRAGMA foreign_keys = ON");
++        db.exec(schema);
++        db.prepare("INSERT OR IGNORE INTO preference (key, value) VALUES (?, ?)").run(
++          "default_model",
++          "scribe-small",
++        );
++        db.prepare("INSERT OR IGNORE INTO preference (key, value) VALUES (?, ?)").run(
++          "instructions",
++          "",
++        );
++        return Store.of(makeService(db));
++      }),
++    );
++}
++
++function makeService(db: DatabaseSync) {
++  const preference = (key: string): string => {
++    const row = db.prepare("SELECT value FROM preference WHERE key = ?").get(key) as
++      | { value: string }
++      | undefined;
++    if (row === undefined) throw new Error(`Missing preference: ${key}`);
++    return row.value;
++  };
++  const setPreference = (key: string, value: string) =>
++    db.prepare("UPDATE preference SET value = ? WHERE key = ?").run(value, key);
++
++  return {
++    init: () => Effect.sync(() => undefined),
++    createConversation: (title: string, modelId: string | null, now: string) =>
++      Effect.sync(() => {
++        const result = db
++          .prepare("INSERT INTO conversation (title, model_id, created_at) VALUES (?, ?, ?)")
++          .run(title, modelId, now);
++        return Number(result.lastInsertRowid);
++      }),
++    findConversation: (title: string) =>
++      Effect.sync(() => {
++        const row = db
++          .prepare("SELECT id, title, model_id FROM conversation WHERE title = ?")
++          .get(title) as ConversationRow | undefined;
++        return row === undefined
++          ? null
++          : { id: Number(row.id), title: row.title, modelId: row.model_id };
++      }),
++    getConversation: (id: number) =>
++      Effect.sync(() => {
++        const row = db
++          .prepare("SELECT id, title, model_id FROM conversation WHERE id = ?")
++          .get(id) as ConversationRow | undefined;
++        if (row === undefined) throw new Error(`Unknown conversation: ${id}`);
++        return { id: Number(row.id), title: row.title, modelId: row.model_id };
++      }),
++    getDefaultModel: () => Effect.sync(() => preference("default_model")),
++    setDefaultModel: (model: string) => Effect.sync(() => setPreference("default_model", model)),
++    getInstructions: () => Effect.sync(() => preference("instructions")),
++    setInstructions: (text: string) => Effect.sync(() => setPreference("instructions", text)),
++    completeTurns: (conversationId: number) =>
++      Effect.sync(() =>
++        (
++          db
++            .prepare(
++              "SELECT id, conversation_id, ordinal, user_text, answer_text, status, resolved_model, model_source FROM turn WHERE conversation_id = ? AND status = 'complete' ORDER BY ordinal",
++            )
++            .all(conversationId) as unknown as ReadonlyArray<TurnRow>
++        ).map((row) => ({
++          id: Number(row.id),
++          ordinal: Number(row.ordinal),
++          userText: row.user_text,
++          answerText: row.answer_text,
++        })),
++      ),
++    beginTurn: (
++      conversationId: number,
++      userText: string,
++      model: string,
++      source: "pin" | "default",
++      now: string,
++    ) =>
++      Effect.sync(() => {
++        const row = db
++          .prepare(
++            "SELECT COALESCE(MAX(ordinal), 0) AS ordinal FROM turn WHERE conversation_id = ?",
++          )
++          .get(conversationId) as { ordinal: number };
++        const result = db
++          .prepare(
++            "INSERT INTO turn (conversation_id, ordinal, user_text, status, resolved_model, model_source, created_at) VALUES (?, ?, ?, 'running', ?, ?, ?)",
++          )
++          .run(conversationId, Number(row.ordinal) + 1, userText, model, source, now);
++        return Number(result.lastInsertRowid);
++      }),
++    finishTurn: (turnId: number, status: "complete" | "failed", answer: string | null) =>
++      Effect.sync(() => {
++        db.prepare("UPDATE turn SET status = ?, answer_text = ? WHERE id = ?").run(
++          status,
++          answer,
++          turnId,
++        );
++      }),
++    getTurn: (turnId: number) =>
++      Effect.sync(() => {
++        const row = db
++          .prepare(
++            "SELECT id, conversation_id, ordinal, user_text, answer_text, status, resolved_model, model_source FROM turn WHERE id = ?",
++          )
++          .get(turnId) as TurnRow | undefined;
++        if (row === undefined) throw new Error(`Unknown turn: ${turnId}`);
++        return {
++          id: Number(row.id),
++          conversationId: Number(row.conversation_id),
++          ordinal: Number(row.ordinal),
++          userText: row.user_text,
++          answerText: row.answer_text,
++          status: row.status,
++          resolvedModel: row.resolved_model,
++          modelSource: row.model_source,
++        };
++      }),
++    startAttempt: (
++      turnId: number,
++      kind: "main" | "side",
++      model: string,
++      estimate: number,
++      now: string,
++    ) =>
++      Effect.sync(() => {
++        const row = db
++          .prepare("SELECT COALESCE(MAX(ordinal), 0) AS ordinal FROM attempt WHERE turn_id = ?")
++          .get(turnId) as { ordinal: number };
++        const result = db
++          .prepare(
++            "INSERT INTO attempt (turn_id, ordinal, kind, model, status, estimated_input_tokens, usage_source, created_at) VALUES (?, ?, ?, ?, 'failed', ?, 'missing', ?)",
++          )
++          .run(turnId, Number(row.ordinal) + 1, kind, model, estimate, now);
++        return Number(result.lastInsertRowid);
++      }),
++    finishAttempt: (
++      attemptId: number,
++      result: {
++        readonly status: "ok" | "failed";
++        readonly errorTag: string | null;
++        readonly errorMessage: string | null;
++        readonly usage: UsageRecord;
++      },
++    ) =>
++      Effect.sync(() => {
++        db.prepare(
++          "UPDATE attempt SET status = ?, error_tag = ?, error_message = ?, usage_source = ?, reported_input_total = ?, reported_cache_read = ?, reported_cache_write = ?, reported_output_total = ?, cost_micros = ? WHERE id = ?",
++        ).run(
++          result.status,
++          result.errorTag,
++          result.errorMessage,
++          result.usage.source,
++          result.usage.usage.inputTotal ?? null,
++          result.usage.usage.cacheRead ?? null,
++          result.usage.usage.cacheWrite ?? null,
++          result.usage.usage.outputTotal ?? null,
++          result.usage.costMicros,
++          attemptId,
++        );
++      }),
++    sweepRunning: () =>
++      Effect.sync(() => {
++        const result = db
++          .prepare("UPDATE turn SET status = 'failed' WHERE status = 'running'")
++          .run();
++        return Number(result.changes);
++      }),
++    saveSnapshot: (
++      conversationId: number,
++      turnOrdinal: number,
++      model: string,
++      instructions: string,
++      messages: ReadonlyArray<Message>,
++      now: string,
++    ) =>
++      Effect.sync(() => {
++        const result = db
++          .prepare(
++            "INSERT INTO snapshot (conversation_id, turn_ordinal, model, instructions, messages_json, captured_at) VALUES (?, ?, ?, ?, ?, ?)",
++          )
++          .run(conversationId, turnOrdinal, model, instructions, JSON.stringify(messages), now);
++        return Number(result.lastInsertRowid);
++      }),
++    getSnapshot: (id: number) =>
++      Effect.sync(() => {
++        const row = db
++          .prepare(
++            "SELECT id, conversation_id, turn_ordinal, model, instructions, messages_json, captured_at FROM snapshot WHERE id = ?",
++          )
++          .get(id) as SnapshotRow | undefined;
++        if (row === undefined) throw new Error(`Unknown snapshot: ${id}`);
++        return snapshotView(row);
++      }),
++    latestSnapshot: (conversationId: number) =>
++      Effect.sync(() => {
++        const row = db
++          .prepare(
++            "SELECT id, conversation_id, turn_ordinal, model, instructions, messages_json, captured_at FROM snapshot WHERE conversation_id = ? ORDER BY id DESC LIMIT 1",
++          )
++          .get(conversationId) as SnapshotRow | undefined;
++        return row === undefined ? null : snapshotView(row);
++      }),
++    saveSide: (input: {
++      readonly conversationId: number;
++      readonly snapshotId: number;
++      readonly question: string;
++      readonly answer: string | null;
++      readonly model: string;
++      readonly status: "complete" | "failed";
++      readonly estimatedInputTokens: number;
++      readonly usage: UsageRecord;
++      readonly now: string;
++    }) =>
++      Effect.sync(() => {
++        const result = db
++          .prepare(
++            "INSERT INTO side_question (conversation_id, snapshot_id, question, answer, model, status, estimated_input_tokens, usage_source, reported_input_total, reported_cache_read, reported_cache_write, reported_output_total, cost_micros, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
++          )
++          .run(
++            input.conversationId,
++            input.snapshotId,
++            input.question,
++            input.answer,
++            input.model,
++            input.status,
++            input.estimatedInputTokens,
++            input.usage.source,
++            input.usage.usage.inputTotal ?? null,
++            input.usage.usage.cacheRead ?? null,
++            input.usage.usage.cacheWrite ?? null,
++            input.usage.usage.outputTotal ?? null,
++            input.usage.costMicros,
++            input.now,
++          );
++        return Number(result.lastInsertRowid);
++      }),
++    listSide: (conversationId: number) =>
++      Effect.sync(() =>
++        (
++          db
++            .prepare(
++              "SELECT id, snapshot_id, question, answer, model, status, estimated_input_tokens, usage_source, reported_input_total, reported_cache_read, reported_cache_write, reported_output_total, cost_micros FROM side_question WHERE conversation_id = ? ORDER BY id",
++            )
++            .all(conversationId) as unknown as ReadonlyArray<SideRow>
++        ).map(sideView),
++      ),
++    summary: (conversationId: number) =>
++      Effect.sync((): Summary => {
++        const conversation = db
++          .prepare("SELECT id, title, model_id FROM conversation WHERE id = ?")
++          .get(conversationId) as ConversationRow | undefined;
++        if (conversation === undefined) throw new Error(`Unknown conversation: ${conversationId}`);
++        const turns = (
++          db
++            .prepare(
++              "SELECT id, conversation_id, ordinal, user_text, answer_text, status, resolved_model, model_source FROM turn WHERE conversation_id = ? ORDER BY ordinal",
++            )
++            .all(conversationId) as unknown as ReadonlyArray<TurnRow>
++        ).map((row): TurnView => ({
++          id: Number(row.id),
++          ordinal: Number(row.ordinal),
++          userText: row.user_text,
++          answerText: row.answer_text,
++          status: row.status,
++          resolvedModel: row.resolved_model,
++          modelSource: row.model_source,
++          attempts: (
++            db
++              .prepare(
++                "SELECT id, turn_id, ordinal, model, status, error_tag, estimated_input_tokens, usage_source, reported_input_total, reported_cache_read, reported_cache_write, reported_output_total, cost_micros FROM attempt WHERE turn_id = ? ORDER BY ordinal",
++              )
++              .all(row.id) as unknown as ReadonlyArray<AttemptRow>
++          ).map(attemptView),
++        }));
++        const side = (
++          db
++            .prepare(
++              "SELECT id, snapshot_id, question, answer, model, status, estimated_input_tokens, usage_source, reported_input_total, reported_cache_read, reported_cache_write, reported_output_total, cost_micros FROM side_question WHERE conversation_id = ? ORDER BY id",
++            )
++            .all(conversationId) as unknown as ReadonlyArray<SideRow>
++        ).map(sideView);
++        const attempts = turns.flatMap((turn) => turn.attempts);
++        const mainCost = attempts.reduce(
++          (sum, attempt) => sum + (attempt.usage.costMicros ?? 0),
++          0,
++        );
++        const sideCost = side.reduce((sum, item) => sum + (item.usage.costMicros ?? 0), 0);
++        return {
++          conversationId,
++          pinnedModel: conversation.model_id,
++          defaultModel: preference("default_model"),
++          turns,
++          side,
++          attempts: attempts.length,
++          failedAttempts: attempts.filter((attempt) => attempt.status === "failed").length,
++          missingUsageAttempts: attempts.filter((attempt) => attempt.usage.source === "missing")
++            .length,
++          zeroUsageAttempts: attempts.filter(
++            (attempt) =>
++              attempt.usage.source === "reported" &&
++              attempt.usage.usage.inputTotal === 0 &&
++              attempt.usage.usage.outputTotal === 0,
++          ).length,
++          knownCostMicros: mainCost,
++          pricedAttempts: attempts.filter((attempt) => attempt.usage.costMicros !== null).length,
++          unknownCostAttempts: attempts.filter((attempt) => attempt.usage.costMicros === null)
++            .length,
++          estimatedInputTotal: attempts.reduce(
++            (sum, attempt) => sum + attempt.estimatedInputTokens,
++            0,
++          ),
++          reportedInputTotal: attempts.reduce(
++            (sum, attempt) => sum + (attempt.usage.usage.inputTotal ?? 0),
++            0,
++          ),
++          reportedOutputTotal: attempts.reduce(
++            (sum, attempt) => sum + (attempt.usage.usage.outputTotal ?? 0),
++            0,
++          ),
++          sideKnownCostMicros: sideCost,
++          combinedKnownCostMicros: mainCost + sideCost,
++          sideMissingUsage: side.filter((item) => item.usage.source === "missing").length,
++        };
++      }),
++  };
++}
+diff --git a/spike/src/types.ts b/spike/src/types.ts
+new file mode 100644
+index 0000000..e138191
+--- /dev/null
++++ b/spike/src/types.ts
+@@ -0,0 +1,122 @@
++export type Arm = "language-model" | "chat";
++
++export type Role = "system" | "user" | "assistant";
++
++export interface Message {
++  readonly role: Role;
++  readonly text: string;
++}
++
++export interface Capabilities {
++  readonly text: boolean;
++  readonly structuredOutput: boolean;
++  readonly imageInput: boolean;
++}
++
++export interface Prices {
++  /** Illustrative list prices in currency units per million tokens. */
++  readonly inputPerMTok: number;
++  readonly outputPerMTok: number;
++  readonly cacheReadPerMTok: number;
++  readonly cacheWritePerMTok: number;
++}
++
++export interface ModelSpec {
++  readonly id: string;
++  readonly label: string;
++  readonly capabilities: Capabilities;
++  readonly prices: Prices;
++}
++
++export interface TokenUsage {
++  readonly inputTotal: number | undefined;
++  readonly cacheRead: number | undefined;
++  readonly cacheWrite: number | undefined;
++  readonly outputTotal: number | undefined;
++}
++
++export type UsageSource = "reported" | "missing";
++
++export interface UsageRecord {
++  readonly source: UsageSource;
++  readonly usage: TokenUsage;
++  /** Estimated cost from reported usage and list prices. Null when usage is missing. */
++  readonly costMicros: number | null;
++}
++
++export interface CapturedCall {
++  readonly seq: number;
++  readonly phase: string;
++  readonly arm: Arm;
++  readonly kind: "main" | "side";
++  readonly model: string;
++  readonly format: "text" | "json";
++  readonly messages: ReadonlyArray<Message>;
++  readonly hasImage: boolean;
++  readonly usage: TokenUsage | null;
++  readonly finishReason: string | null;
++  readonly errorTag: string | null;
++}
++
++export interface AttemptView {
++  readonly id: number;
++  readonly ordinal: number;
++  readonly model: string;
++  readonly status: "ok" | "failed";
++  readonly errorTag: string | null;
++  readonly estimatedInputTokens: number;
++  readonly usage: UsageRecord;
++}
++
++export interface TurnView {
++  readonly id: number;
++  readonly ordinal: number;
++  readonly userText: string;
++  readonly answerText: string | null;
++  readonly status: "running" | "complete" | "failed";
++  readonly resolvedModel: string;
++  readonly modelSource: "pin" | "default";
++  readonly attempts: ReadonlyArray<AttemptView>;
++}
++
++export interface SideView {
++  readonly id: number;
++  readonly snapshotId: number;
++  readonly question: string;
++  readonly answer: string | null;
++  readonly model: string;
++  readonly status: "complete" | "failed";
++  readonly estimatedInputTokens: number;
++  readonly usage: UsageRecord;
++}
++
++export interface SnapshotView {
++  readonly id: number;
++  readonly conversationId: number;
++  readonly turnOrdinal: number;
++  readonly model: string;
++  readonly instructions: string;
++  readonly messages: ReadonlyArray<Message>;
++  readonly capturedAt: string;
++}
++
++export interface Summary {
++  readonly conversationId: number;
++  readonly pinnedModel: string | null;
++  readonly defaultModel: string;
++  readonly turns: ReadonlyArray<TurnView>;
++  readonly side: ReadonlyArray<SideView>;
++  readonly attempts: number;
++  readonly failedAttempts: number;
++  readonly missingUsageAttempts: number;
++  readonly zeroUsageAttempts: number;
++  readonly knownCostMicros: number;
++  readonly pricedAttempts: number;
++  readonly unknownCostAttempts: number;
++  readonly estimatedInputTotal: number;
++  readonly reportedInputTotal: number;
++  readonly reportedOutputTotal: number;
++  readonly sideKnownCostMicros: number;
++  readonly combinedKnownCostMicros: number;
++  readonly sideMissingUsage: number;
++}
+diff --git a/spike/src/usage.ts b/spike/src/usage.ts
+new file mode 100644
+index 0000000..5768794
+--- /dev/null
++++ b/spike/src/usage.ts
+@@ -0,0 +1,52 @@
++import type { Response } from "effect/ai";
++import type { ModelSpec, Prices, TokenUsage, UsageRecord } from "./types.ts";
++
++export const tokenUsage = (usage: Response.Usage): TokenUsage => ({
++  inputTotal: usage.inputTokens.total,
++  cacheRead: usage.inputTokens.cacheRead,
++  cacheWrite: usage.inputTokens.cacheWrite,
++  outputTotal: usage.outputTokens.total,
++});
++
++export const missingUsage: UsageRecord = {
++  source: "missing",
++  usage: {
++    inputTotal: undefined,
++    cacheRead: undefined,
++    cacheWrite: undefined,
++    outputTotal: undefined,
++  },
++  costMicros: null,
++};
++
++export const costMicros = (usage: TokenUsage, prices: Prices): number => {
++  const input = usage.inputTotal ?? 0;
++  const cacheRead = usage.cacheRead ?? 0;
++  const cacheWrite = usage.cacheWrite ?? 0;
++  const output = usage.outputTotal ?? 0;
++  const fresh = Math.max(input - cacheRead - cacheWrite, 0);
++  return Math.round(
++    fresh * prices.inputPerMTok +
++      cacheRead * prices.cacheReadPerMTok +
++      cacheWrite * prices.cacheWritePerMTok +
++      output * prices.outputPerMTok,
++  );
++};
++
++/**
++ * A reported zero is a measurement. A missing total is not zero, so it stays
++ * `missing` and its cost stays null.
++ */
++export const usageRecord = (usage: Response.Usage, model: ModelSpec): UsageRecord => {
++  const counts = tokenUsage(usage);
++  if (counts.inputTotal === undefined || counts.outputTotal === undefined)
++    return { source: "missing", usage: counts, costMicros: null };
++  return { source: "reported", usage: counts, costMicros: costMicros(counts, model.prices) };
++};
++
++export const isZeroUsage = (record: UsageRecord): boolean =>
++  record.source === "reported" &&
++  record.usage.inputTotal === 0 &&
++  record.usage.outputTotal === 0 &&
++  (record.usage.cacheRead ?? 0) === 0 &&
++  (record.usage.cacheWrite ?? 0) === 0;
+diff --git a/spike/tsconfig.json b/spike/tsconfig.json
+new file mode 100644
+index 0000000..ab15096
+--- /dev/null
++++ b/spike/tsconfig.json
+@@ -0,0 +1,7 @@
++{
++  "extends": "../tsconfig.json",
++  "compilerOptions": {
++    "types": ["node"]
++  },
++  "include": ["src"]
++}

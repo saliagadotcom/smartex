@@ -1,0 +1,1619 @@
+diff --git a/spikes/12-first-message-acceptance/.gitignore b/spikes/12-first-message-acceptance/.gitignore
+new file mode 100644
+index 0000000..c2658d7
+--- /dev/null
++++ b/spikes/12-first-message-acceptance/.gitignore
+@@ -0,0 +1 @@
++node_modules/
+diff --git a/spikes/12-first-message-acceptance/README.md b/spikes/12-first-message-acceptance/README.md
+new file mode 100644
+index 0000000..34adf75
+--- /dev/null
++++ b/spikes/12-first-message-acceptance/README.md
+@@ -0,0 +1,61 @@
++# Spike 12: first-message acceptance
++
++A disposable Effect 4.2.1 / PostgreSQL 18 experiment for the first-send contract
++in [the V1 scope](../../docs/strategy/03-v1-scope.md#a-lost-confirmation-is-the-first-recovery-test)
++and [the composer recovery brief](../../docs/research/05-composer-recovery.md).
++It races two independent connections with the same owner and submission key and
++checks that the database, not the client, decides whether a retry created work.
++
++## Run
++
++```sh
++cd spikes/12-first-message-acceptance
++npm ci
++npm run check
++npm run spike
++```
++
++`npm run spike` starts an isolated `postgres:18.6-alpine3.24` container with a
++random Compose project name, runs the scenarios, writes `results/evidence.json`,
++and removes the container and volume. It uses only synthetic owners and text,
++never `.env`, the shared `smartex-dev` database, or a model provider.
++
++## What the run proves
++
++The schema is `conversation`, `message`, `turn`, plus `audit` and a deliberately
++naive `naive_conversation` control. `conversation` has
++`UNIQUE (owner_id, submission_key)` and stores the canonical receipt.
++
++| Scenario | Check |
++| --- | --- |
++| Two connections race the same key | one `accepted`, one `duplicate`, distinct backend PIDs, both saw the two-holder barrier, identical receipt, 1 conversation / 1 message / 1 turn |
++| Same key, changed text | `SubmissionConflict`; counts and receipt unchanged |
++| New key, identical text | accepted as a second conversation |
++| Another owner, same key and text | accepted in that owner's scope only |
++| Failure after the conversation and message inserts | transaction rolls back to 0 / 0 / 0; retry creates 1 / 1 / 1 |
++| Migrations run twice | first run applies six, second run applies zero, table has six rows |
++| Rename at a version | version 1 to 2; stale version is `VersionConflict`; two concurrent renames have one winner |
++| Keyset page over 1,200 tied timestamps | 1,200 visited, 1,200 unique, strictly descending, `Index Only Scan using conversation_page_idx` |
++| Insert at the top between pages | offset page two repeats a row; keyset page two does not |
++| Naive table without the unique constraint | the same race writes two rows |
++
++Typed failures observed: `SqlError/UniqueViolation` with constraint
++`conversation_owner_submission_key`, `SchemaError` when an `int8` id is decoded
++as `Schema.Number`, a custom `ReceiptDecodeError` for a malformed stored
++receipt, and `SqlError/ConnectionError` with `isRetryable: true` for a refused
++connection.
++
++`src/builder.ts` is a small hand-written query builder used only to compare code
++shape. It is not installed as a dependency and does not execute. The report at
++the clone root covers the comparison and its limits.
++
++## Layout
++
++- `src/db.ts`: client layer and six migrations through the installed `Migrator`.
++- `src/schema.ts`: input, receipt and typed errors.
++- `src/store.ts`: repository methods that use the ambient `SqlClient`.
++- `src/acceptance.ts`: transaction owner, `ON CONFLICT DO NOTHING`, receipt reuse.
++- `src/pagination.ts`: keyset and offset page reads.
++- `src/main.ts`: scenarios and assertions.
++- `scripts/run.mjs`: disposable Compose lifecycle.
++- `results/evidence.json`: the latest measured evidence.
+diff --git a/spikes/12-first-message-acceptance/package-lock.json b/spikes/12-first-message-acceptance/package-lock.json
+new file mode 100644
+index 0000000..dd271f4
+--- /dev/null
++++ b/spikes/12-first-message-acceptance/package-lock.json
+@@ -0,0 +1,64 @@
++{
++  "name": "smartex-spike12-first-message-acceptance",
++  "lockfileVersion": 3,
++  "requires": true,
++  "packages": {
++    "": {
++      "name": "smartex-spike12-first-message-acceptance",
++      "dependencies": {
++        "@effect/sql-pg": "4.2.1",
++        "effect": "4.2.1"
++      },
++      "devDependencies": {
++        "@types/node": "^26.0.0",
++        "typescript": "5.9.3"
++      }
++    },
++    "node_modules/@effect/sql-pg": {
++      "version": "4.2.1",
++      "resolved": "https://registry.npmjs.org/@effect/sql-pg/-/sql-pg-4.2.1.tgz",
++      "integrity": "sha512-C4WzGmF60i0oss4KAxw4XRgquLIx/dciz3DVFAxNluho0to5DXzfHLYXbvO00YNz/pngc3K89bTO8kmAFweV2w==",
++      "license": "MIT",
++      "peerDependencies": {
++        "effect": "^4.2.1"
++      }
++    },
++    "node_modules/@types/node": {
++      "version": "26.6.12",
++      "resolved": "https://registry.npmjs.org/@types/node/-/node-26.6.12.tgz",
++      "integrity": "sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "undici-types": "~8.9.0"
++      }
++    },
++    "node_modules/effect": {
++      "version": "4.2.1",
++      "resolved": "https://registry.npmjs.org/effect/-/effect-4.2.1.tgz",
++      "integrity": "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw==",
++      "license": "MIT"
++    },
++    "node_modules/typescript": {
++      "version": "5.9.3",
++      "resolved": "https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz",
++      "integrity": "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==",
++      "dev": true,
++      "license": "Apache-2.0",
++      "bin": {
++        "tsc": "bin/tsc",
++        "tsserver": "bin/tsserver"
++      },
++      "engines": {
++        "node": ">=14.17"
++      }
++    },
++    "node_modules/undici-types": {
++      "version": "8.9.0",
++      "resolved": "https://registry.npmjs.org/undici-types/-/undici-types-8.9.0.tgz",
++      "integrity": "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==",
++      "dev": true,
++      "license": "MIT"
++    }
++  }
++}
+diff --git a/spikes/12-first-message-acceptance/package.json b/spikes/12-first-message-acceptance/package.json
+new file mode 100644
+index 0000000..7815ccf
+--- /dev/null
++++ b/spikes/12-first-message-acceptance/package.json
+@@ -0,0 +1,17 @@
++{
++  "name": "smartex-spike12-first-message-acceptance",
++  "private": true,
++  "type": "module",
++  "scripts": {
++    "check": "tsc -p tsconfig.json",
++    "spike": "node scripts/run.mjs"
++  },
++  "dependencies": {
++    "@effect/sql-pg": "4.2.1",
++    "effect": "4.2.1"
++  },
++  "devDependencies": {
++    "@types/node": "^26.0.0",
++    "typescript": "5.9.3"
++  }
++}
+diff --git a/spikes/12-first-message-acceptance/scripts/run.mjs b/spikes/12-first-message-acceptance/scripts/run.mjs
+new file mode 100644
+index 0000000..7de4fb5
+--- /dev/null
++++ b/spikes/12-first-message-acceptance/scripts/run.mjs
+@@ -0,0 +1,65 @@
++// Starts an isolated PostgreSQL container, runs the spike against it, and
++// removes the container and its volume. No .env, shared database or network
++// service is used.
++import { execFileSync, spawn } from "node:child_process";
++import { once } from "node:events";
++import path from "node:path";
++import { fileURLToPath } from "node:url";
++
++const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
++const composeFile = path.resolve(root, "../../infra/compose.yaml");
++const project = `smartex-spike12-${crypto.randomUUID()}`;
++
++const compose = (...args) =>
++  execFileSync(
++    "docker",
++    [
++      "compose",
++      "--progress",
++      "quiet",
++      "--env-file",
++      "/dev/null",
++      "-p",
++      project,
++      "-f",
++      composeFile,
++      ...args,
++    ],
++    { encoding: "utf8", stdio: ["inherit", "pipe", "inherit"] },
++  );
++
++let child;
++let stopped = false;
++const stop = () => {
++  if (stopped) return;
++  stopped = true;
++  try {
++    compose("down", "-v");
++  } catch (error) {
++    console.error("Could not remove the disposable database:", error.message);
++  }
++};
++
++for (const signal of ["SIGINT", "SIGTERM"]) {
++  process.on(signal, () => {
++    child?.kill(signal);
++    stop();
++  });
++}
++
++try {
++  compose("up", "-d", "--wait", "--wait-timeout", "60");
++  const port = compose("port", "db", "5432").trim().split(":").at(-1);
++  console.log(`Disposable PostgreSQL on 127.0.0.1:${port} (project ${project})`);
++  child = spawn(process.execPath, ["src/main.ts"], {
++    cwd: root,
++    stdio: "inherit",
++    env: { ...process.env, DB_PORT: port, NODE_NO_WARNINGS: "1" },
++  });
++  const [code, signal] = await once(child, "exit");
++  child = undefined;
++  if (signal) throw new Error(`spike exited on ${signal}`);
++  if (code !== 0) process.exitCode = code ?? 1;
++} finally {
++  stop();
++}
+diff --git a/spikes/12-first-message-acceptance/src/acceptance.ts b/spikes/12-first-message-acceptance/src/acceptance.ts
+new file mode 100644
+index 0000000..ed5b8ba
+--- /dev/null
++++ b/spikes/12-first-message-acceptance/src/acceptance.ts
+@@ -0,0 +1,161 @@
++import { Context, Effect, Layer, Option } from "effect";
++import { SqlClient, SqlError } from "effect/sql";
++import type { Receipt, SubmitInput } from "./schema.ts";
++import {
++  canonicalReceipt,
++  decodeReceipt,
++  hashText,
++  RaceBarrierTimeout,
++  ReceiptDecodeError,
++  SimulatedFailure,
++  SubmissionConflict,
++} from "./schema.ts";
++import { ConversationStore } from "./store.ts";
++
++export interface AcceptResult {
++  readonly outcome: "accepted" | "duplicate";
++  readonly receipt: Receipt;
++  readonly receiptJson: string;
++  readonly backendPid: number;
++  readonly barrierHolders: number | null;
++}
++
++export interface AcceptOptions {
++  readonly barrierKey?: number;
++}
++
++const awaitRaceBarrier = (sql: SqlClient.SqlClient, key: number) =>
++  Effect.gen(function* () {
++    yield* sql`SELECT pg_advisory_xact_lock_shared(${key})`;
++    for (let attempt = 0; attempt < 300; attempt++) {
++      const rows = yield* sql<{ n: number }>`
++        SELECT count(*)::int AS n
++        FROM pg_locks
++        WHERE locktype = 'advisory' AND objid = ${key}::oid AND granted
++      `;
++      const holders = rows[0]?.n ?? 0;
++      if (holders >= 2) {
++        // Hold the shared lock briefly so the first arrival can also observe
++        // the second holder before either transaction inserts.
++        yield* Effect.sleep("100 millis");
++        return holders;
++      }
++      yield* Effect.sleep("10 millis");
++    }
++    return yield* new RaceBarrierTimeout({ key });
++  });
++
++const accept = Effect.fn("Acceptance.accept")(function* (
++  input: SubmitInput,
++  options?: AcceptOptions,
++): Effect.fn.Return<
++  AcceptResult,
++  SubmissionConflict | ReceiptDecodeError | RaceBarrierTimeout | SqlError.SqlError,
++  ConversationStore | SqlClient.SqlClient
++> {
++  const store = yield* ConversationStore;
++  const sql = yield* SqlClient.SqlClient;
++  const payloadHash = hashText(input.text);
++  return yield* sql.withTransaction(
++    Effect.gen(function* () {
++      let barrierHolders: number | null = null;
++      if (options?.barrierKey !== undefined) {
++        barrierHolders = yield* awaitRaceBarrier(sql, options.barrierKey);
++      }
++      const inserted = yield* store.insertConversation({
++        ownerId: input.ownerId,
++        submissionKey: input.submissionKey,
++        payloadHash,
++        title: input.text.slice(0, 80),
++      });
++      const backendPid = yield* store.backendPid;
++      if (Option.isSome(inserted)) {
++        const message = yield* store.insertMessage(inserted.value.id, input.text);
++        const turn = yield* store.insertTurn(message.id);
++        const receipt: Receipt = {
++          conversationId: inserted.value.id,
++          messageId: message.id,
++          turnId: turn.id,
++          acceptedAt: turn.accepted_at.toISOString(),
++        };
++        yield* store.saveReceipt(inserted.value.id, receipt);
++        return {
++          outcome: "accepted" as const,
++          receipt,
++          receiptJson: canonicalReceipt(receipt),
++          backendPid,
++          barrierHolders,
++        };
++      }
++      const existing = yield* store.findConversation(input.ownerId, input.submissionKey);
++      if (Option.isNone(existing)) {
++        return yield* Effect.die("conflicting submission disappeared");
++      }
++      if (existing.value.payload_hash !== payloadHash) {
++        return yield* new SubmissionConflict({
++          ownerId: input.ownerId,
++          submissionKey: input.submissionKey,
++          acceptedPayloadHash: existing.value.payload_hash,
++          receivedPayloadHash: payloadHash,
++        });
++      }
++      const receipt = yield* decodeReceipt(existing.value.receipt);
++      return {
++        outcome: "duplicate" as const,
++        receipt,
++        receiptJson: canonicalReceipt(receipt),
++        backendPid,
++        barrierHolders,
++      };
++    }),
++  );
++});
++
++const acceptAndFail = Effect.fn("Acceptance.acceptAndFail")(function* (
++  input: SubmitInput,
++): Effect.fn.Return<
++  void,
++  SimulatedFailure | SqlError.SqlError,
++  ConversationStore | SqlClient.SqlClient
++> {
++  const store = yield* ConversationStore;
++  const sql = yield* SqlClient.SqlClient;
++  yield* sql.withTransaction(
++    Effect.gen(function* () {
++      const inserted = yield* store.insertConversation({
++        ownerId: input.ownerId,
++        submissionKey: input.submissionKey,
++        payloadHash: hashText(input.text),
++        title: input.text.slice(0, 80),
++      });
++      if (Option.isNone(inserted)) {
++        return yield* Effect.die("rollback fixture already exists");
++      }
++      yield* store.insertMessage(inserted.value.id, input.text);
++      return yield* new SimulatedFailure({ after: "message insert" });
++    }),
++  );
++});
++
++export class Acceptance extends Context.Service<
++  Acceptance,
++  {
++    readonly accept: (
++      input: SubmitInput,
++      options?: AcceptOptions,
++    ) => Effect.Effect<
++      AcceptResult,
++      SubmissionConflict | ReceiptDecodeError | RaceBarrierTimeout | SqlError.SqlError,
++      ConversationStore | SqlClient.SqlClient
++    >;
++    readonly acceptAndFail: (
++      input: SubmitInput,
++    ) => Effect.Effect<
++      void,
++      SimulatedFailure | SqlError.SqlError,
++      ConversationStore | SqlClient.SqlClient
++    >;
++  }
++>()("smartex/spike12/Acceptance") {
++  static readonly layer = Layer.succeed(Acceptance, Acceptance.of({ accept, acceptAndFail }));
++}
+diff --git a/spikes/12-first-message-acceptance/src/builder.ts b/spikes/12-first-message-acceptance/src/builder.ts
+new file mode 100644
+index 0000000..bd201d5
+--- /dev/null
++++ b/spikes/12-first-message-acceptance/src/builder.ts
+@@ -0,0 +1,38 @@
++// A deliberately small hand-written builder used only to compare code shape
++// with the tagged-SQL page query. It does not execute; it shows the positional
++// parameter bookkeeping and the raw fragment a builder still needs for the
++// row comparison.
++export interface BuiltQuery {
++  readonly text: string;
++  readonly params: ReadonlyArray<unknown>;
++}
++
++export interface BuiltCursor {
++  readonly updatedAt: Date;
++  readonly id: bigint;
++}
++
++export const keysetPage = (
++  ownerId: string,
++  cursor: BuiltCursor | null,
++  limit: number,
++): BuiltQuery => {
++  const params: Array<unknown> = [ownerId];
++  const where = ["owner_id = $1"];
++  if (cursor !== null) {
++    params.push(cursor.updatedAt, cursor.id);
++    where.push(
++      `(updated_at, id) < ($${params.length - 1}::timestamptz, $${params.length}::bigint)`,
++    );
++  }
++  params.push(limit);
++  return {
++    text: [
++      "SELECT id, updated_at FROM conversation",
++      `WHERE ${where.join(" AND ")}`,
++      "ORDER BY updated_at DESC, id DESC",
++      `LIMIT $${params.length}`,
++    ].join(" "),
++    params,
++  };
++};
+diff --git a/spikes/12-first-message-acceptance/src/db.ts b/spikes/12-first-message-acceptance/src/db.ts
+new file mode 100644
+index 0000000..23b7f7b
+--- /dev/null
++++ b/spikes/12-first-message-acceptance/src/db.ts
+@@ -0,0 +1,89 @@
++import { PgClient } from "@effect/sql-pg";
++import { Effect, Redacted } from "effect";
++import { Migrator, SqlClient } from "effect/sql";
++
++export const clientLayer = (port: number) =>
++  PgClient.layer({
++    host: "127.0.0.1",
++    port,
++    username: "smartex",
++    database: "smartex",
++    password: Redacted.make("local-only"),
++    applicationName: "smartex-spike12",
++  });
++
++const migration = (statement: (sql: SqlClient.SqlClient) => Effect.Effect<unknown, unknown>) =>
++  Effect.gen(function* () {
++    const sql = yield* SqlClient.SqlClient;
++    yield* statement(sql);
++  });
++
++export const migrate = Migrator.make({})({
++  table: "first_message_migrations",
++  loader: Migrator.fromRecord({
++    "1_conversation": migration(
++      (sql) => sql`
++        CREATE TABLE conversation (
++          id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++          owner_id text NOT NULL,
++          submission_key text NOT NULL,
++          payload_hash text NOT NULL,
++          title text NOT NULL,
++          version integer NOT NULL DEFAULT 1,
++          receipt jsonb,
++          created_at timestamptz NOT NULL DEFAULT now(),
++          updated_at timestamptz NOT NULL DEFAULT now(),
++          CONSTRAINT conversation_owner_submission_key UNIQUE (owner_id, submission_key)
++        )
++      `,
++    ),
++    "2_message": migration(
++      (sql) => sql`
++        CREATE TABLE message (
++          id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++          conversation_id bigint NOT NULL REFERENCES conversation(id) ON DELETE CASCADE,
++          role text NOT NULL CHECK (role = 'user'),
++          content text NOT NULL,
++          created_at timestamptz NOT NULL DEFAULT now()
++        )
++      `,
++    ),
++    "3_turn": migration(
++      (sql) => sql`
++        CREATE TABLE turn (
++          id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++          message_id bigint NOT NULL UNIQUE REFERENCES message(id) ON DELETE CASCADE,
++          status text NOT NULL CHECK (status = 'accepted'),
++          accepted_at timestamptz NOT NULL DEFAULT now()
++        )
++      `,
++    ),
++    "4_audit": migration(
++      (sql) => sql`
++        CREATE TABLE audit (
++          id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++          owner_id text NOT NULL,
++          note text NOT NULL,
++          created_at timestamptz NOT NULL DEFAULT now()
++        )
++      `,
++    ),
++    "5_naive": migration(
++      (sql) => sql`
++        CREATE TABLE naive_conversation (
++          id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++          owner_id text NOT NULL,
++          submission_key text NOT NULL,
++          payload_hash text NOT NULL,
++          text text NOT NULL
++        )
++      `,
++    ),
++    "6_page_index": migration(
++      (sql) => sql`
++        CREATE INDEX conversation_page_idx
++          ON conversation (owner_id, updated_at DESC, id DESC)
++      `,
++    ),
++  }),
++});
+diff --git a/spikes/12-first-message-acceptance/src/main.ts b/spikes/12-first-message-acceptance/src/main.ts
+new file mode 100644
+index 0000000..daa8c31
+--- /dev/null
++++ b/spikes/12-first-message-acceptance/src/main.ts
+@@ -0,0 +1,584 @@
++import { mkdirSync, writeFileSync } from "node:fs";
++import { dirname, resolve } from "node:path";
++import { fileURLToPath } from "node:url";
++import { Effect, Layer, Option, Schema } from "effect";
++import { SqlClient } from "effect/sql";
++import { Acceptance } from "./acceptance.ts";
++import { keysetPage } from "./builder.ts";
++import { clientLayer, migrate } from "./db.ts";
++import {
++  deletePagerExtras,
++  explainKeyset,
++  insertPagerRow,
++  pageKeyset,
++  pageOffset,
++  resetPagerTimestamps,
++  seedPager,
++  type Cursor,
++  type PageRow,
++} from "./pagination.ts";
++import {
++  canonicalReceipt,
++  decodeReceipt,
++  hashText,
++  SimulatedFailure,
++  SubmitInput,
++} from "./schema.ts";
++import { ConversationStore } from "./store.ts";
++
++const here = dirname(fileURLToPath(import.meta.url));
++const results = resolve(here, "../results");
++const evidencePath = resolve(results, "evidence.json");
++
++const port = Number(process.env.DB_PORT);
++if (!Number.isInteger(port) || port <= 0) {
++  throw new Error(
++    "DB_PORT is required; run npm run spike so the disposable database starts first.",
++  );
++}
++
++const checks: Array<{ name: string; ok: boolean; detail?: unknown }> = [];
++const evidence: Record<string, unknown> = {
++  environment: {
++    node: process.version,
++    platform: `${process.platform}/${process.arch}`,
++    effect: "4.2.1",
++    sqlPg: "4.2.1",
++    postgres: "18.6-alpine3.24",
++    dbPort: port,
++    data: "synthetic",
++  },
++};
++
++const check = (name: string, ok: boolean, detail?: unknown) => {
++  checks.push({ name, ok, detail });
++  if (!ok) throw new Error(`check failed: ${name}`);
++};
++
++const describeError = (error: unknown) => {
++  if (typeof error !== "object" || error === null) {
++    return { tag: "Unknown", message: String(error) };
++  }
++  const record = error as {
++    _tag?: unknown;
++    message?: unknown;
++    reason?: { _tag?: unknown; constraint?: unknown; isRetryable?: unknown };
++  };
++  return {
++    tag: typeof record._tag === "string" ? record._tag : "Unknown",
++    message: typeof record.message === "string" ? record.message : undefined,
++    reason: typeof record.reason?._tag === "string" ? record.reason._tag : undefined,
++    constraint:
++      typeof record.reason?.constraint === "string" ? record.reason.constraint : undefined,
++    retryable:
++      typeof record.reason?.isRetryable === "boolean" ? record.reason.isRetryable : undefined,
++  };
++};
++
++type Attempt<A> =
++  | { readonly ok: true; readonly value: A }
++  | { readonly ok: false; readonly error: ReturnType<typeof describeError> };
++
++const attempt = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<Attempt<A>, never, R> =>
++  effect.pipe(
++    Effect.match({
++      onFailure: (error) => ({ ok: false as const, error: describeError(error) }),
++      onSuccess: (value) => ({ ok: true as const, value }),
++    }),
++  );
++
++const submit = (ownerId: string, submissionKey: string, text: string) =>
++  Schema.decodeUnknownSync(SubmitInput)({ ownerId, submissionKey, text });
++
++const sameCounts = (
++  left: { conversations: number; messages: number; turns: number },
++  right: { conversations: number; messages: number; turns: number },
++) =>
++  left.conversations === right.conversations &&
++  left.messages === right.messages &&
++  left.turns === right.turns;
++
++const main = Effect.gen(function* () {
++  const sql = yield* SqlClient.SqlClient;
++  const acceptance = yield* Acceptance;
++  const store = yield* ConversationStore;
++
++  const firstRun = yield* migrate;
++  const secondRun = yield* migrate;
++  const migrationRows = yield* sql<{ n: number }>`
++    SELECT count(*)::int AS n FROM first_message_migrations
++  `;
++  const migrationNames = firstRun.map(([id, name]) => `${id}_${name}`);
++  check("first migration run applies all six migrations", firstRun.length === 6, migrationNames);
++  check("second migration run is a no-op", secondRun.length === 0, secondRun.length);
++  check("migration table records each id once", migrationRows[0]?.n === 6, migrationRows[0]?.n);
++  evidence.migrations = {
++    firstRun: migrationNames,
++    secondRun: secondRun.map(([id, name]) => `${id}_${name}`),
++    recordedRows: migrationRows[0]?.n,
++  };
++
++  yield* store.truncate;
++
++  const aliceFirst = submit("alice", "draft-1", "First message");
++  const [raceA, raceB] = yield* Effect.all(
++    [
++      acceptance.accept(aliceFirst, { barrierKey: 4242 }),
++      acceptance.accept(aliceFirst, { barrierKey: 4242 }).pipe(Effect.provide(clientLayer(port))),
++    ],
++    { concurrency: 2 },
++  );
++  const raceOutcomes = [raceA.outcome, raceB.outcome].sort();
++  check(
++    "race produces exactly one accepted and one duplicate",
++    raceOutcomes[0] === "accepted" && raceOutcomes[1] === "duplicate",
++    raceOutcomes,
++  );
++  check("both racers return the identical receipt", raceA.receiptJson === raceB.receiptJson, {
++    a: raceA.receiptJson,
++    b: raceB.receiptJson,
++  });
++  check("racers used distinct database backends", raceA.backendPid !== raceB.backendPid, [
++    raceA.backendPid,
++    raceB.backendPid,
++  ]);
++  check(
++    "both racers observed the two-holder barrier before inserting",
++    raceA.barrierHolders === 2 && raceB.barrierHolders === 2,
++    [raceA.barrierHolders, raceB.barrierHolders],
++  );
++  const aliceCounts = yield* store.counts("alice");
++  check(
++    "race leaves one conversation, message and accepted turn",
++    aliceCounts.conversations === 1 && aliceCounts.messages === 1 && aliceCounts.turns === 1,
++    aliceCounts,
++  );
++  const stored = yield* store.findConversation("alice", "draft-1");
++  const storedReceipt = yield* decodeReceipt(Option.getOrThrow(stored).receipt);
++  check(
++    "stored receipt equals both returned receipts",
++    canonicalReceipt(storedReceipt) === raceA.receiptJson,
++    canonicalReceipt(storedReceipt),
++  );
++  evidence.race = {
++    a: {
++      outcome: raceA.outcome,
++      backendPid: raceA.backendPid,
++      barrierHolders: raceA.barrierHolders,
++      receipt: raceA.receiptJson,
++    },
++    b: {
++      outcome: raceB.outcome,
++      backendPid: raceB.backendPid,
++      barrierHolders: raceB.barrierHolders,
++      receipt: raceB.receiptJson,
++    },
++    identicalReceipt: raceA.receiptJson === raceB.receiptJson,
++    counts: aliceCounts,
++  };
++
++  const changed = yield* attempt(acceptance.accept(submit("alice", "draft-1", "Changed text")));
++  check(
++    "changed payload under the same key is a SubmissionConflict",
++    !changed.ok && changed.error.tag === "SubmissionConflict",
++    changed,
++  );
++  const afterConflict = yield* store.counts("alice");
++  check(
++    "changed payload leaves the accepted set unchanged",
++    sameCounts(afterConflict, aliceCounts),
++    afterConflict,
++  );
++  const storedAfterConflict = yield* decodeReceipt(
++    Option.getOrThrow(yield* store.findConversation("alice", "draft-1")).receipt,
++  );
++  check(
++    "changed payload leaves the accepted receipt unchanged",
++    canonicalReceipt(storedAfterConflict) === raceA.receiptJson,
++    canonicalReceipt(storedAfterConflict),
++  );
++
++  const aliceSecond = yield* acceptance.accept(submit("alice", "draft-2", "First message"));
++  const afterSecondKey = yield* store.counts("alice");
++  check(
++    "a new key with identical text is accepted",
++    aliceSecond.outcome === "accepted",
++    aliceSecond.outcome,
++  );
++  check(
++    "a new key creates a second conversation, message and turn",
++    afterSecondKey.conversations === 2 &&
++      afterSecondKey.messages === 2 &&
++      afterSecondKey.turns === 2,
++    afterSecondKey,
++  );
++  check(
++    "a new key gets a different receipt",
++    aliceSecond.receiptJson !== raceA.receiptJson,
++    aliceSecond.receiptJson,
++  );
++
++  const bobFirst = yield* acceptance.accept(submit("bob", "draft-1", "First message"));
++  const bobCounts = yield* store.counts("bob");
++  const aliceAfterBob = yield* store.counts("alice");
++  check("same key and text for another owner is accepted", bobFirst.outcome === "accepted");
++  check(
++    "cross-owner submission creates only bob's set",
++    bobCounts.conversations === 1 && bobCounts.messages === 1 && bobCounts.turns === 1,
++    bobCounts,
++  );
++  check(
++    "bob's submission does not change alice",
++    sameCounts(aliceAfterBob, afterSecondKey),
++    aliceAfterBob,
++  );
++  check(
++    "bob's receipt is distinct from alice's",
++    bobFirst.receiptJson !== raceA.receiptJson,
++    bobFirst.receiptJson,
++  );
++  evidence.identity = {
++    changedPayload: changed.ok ? "accepted" : changed.error,
++    newKeyIdenticalText: { outcome: aliceSecond.outcome, counts: afterSecondKey },
++    crossOwner: { outcome: bobFirst.outcome, counts: bobCounts, aliceCounts: aliceAfterBob },
++  };
++
++  const rollbackInput = submit("alice", "rollback-1", "Rollback me");
++  const rollback = yield* attempt(acceptance.acceptAndFail(rollbackInput));
++  check(
++    "failure after the message insert surfaces as SimulatedFailure",
++    !rollback.ok && rollback.error.tag === "SimulatedFailure",
++    rollback,
++  );
++  const rollbackCounts = yield* store.countSubmission("alice", "rollback-1");
++  check(
++    "rollback removes the conversation and the intermediate message",
++    rollbackCounts.conversations === 0 &&
++      rollbackCounts.messages === 0 &&
++      rollbackCounts.turns === 0,
++    rollbackCounts,
++  );
++  const rollbackRetry = yield* acceptance.accept(rollbackInput);
++  const rollbackRetryCounts = yield* store.countSubmission("alice", "rollback-1");
++  check("retry after rollback is accepted once", rollbackRetry.outcome === "accepted");
++  check(
++    "retry after rollback creates exactly one set",
++    rollbackRetryCounts.conversations === 1 &&
++      rollbackRetryCounts.messages === 1 &&
++      rollbackRetryCounts.turns === 1,
++    rollbackRetryCounts,
++  );
++  evidence.rollback = {
++    failure: rollback.ok ? "accepted" : rollback.error,
++    afterFailure: rollbackCounts,
++    afterRetry: rollbackRetryCounts,
++  };
++
++  const edit = yield* acceptance.accept(submit("carol", "edit-1", "Edit me"));
++  const renamed = yield* store.rename(edit.receipt.conversationId, 1, "Renamed");
++  check("rename at the expected version increments it", renamed.version === 2, renamed);
++  const stale = yield* attempt(store.rename(edit.receipt.conversationId, 1, "Stale"));
++  check(
++    "stale rename is a VersionConflict",
++    !stale.ok && stale.error.tag === "VersionConflict",
++    stale,
++  );
++  const editedRow = Option.getOrThrow(yield* store.findConversation("carol", "edit-1"));
++  check(
++    "stale rename leaves the newer title and version",
++    editedRow.title === "Renamed" && editedRow.version === 2,
++    { title: editedRow.title, version: editedRow.version },
++  );
++
++  const edit2 = yield* acceptance.accept(submit("carol", "edit-2", "Race edit"));
++  const [renameA, renameB] = yield* Effect.all(
++    [
++      attempt(store.rename(edit2.receipt.conversationId, 1, "A")),
++      attempt(
++        store.rename(edit2.receipt.conversationId, 1, "B").pipe(Effect.provide(clientLayer(port))),
++      ),
++    ],
++    { concurrency: 2 },
++  );
++  const renameSuccesses = [renameA, renameB].filter((result) => result.ok).length;
++  const renameConflicts = [renameA, renameB].filter(
++    (result) => !result.ok && result.error.tag === "VersionConflict",
++  ).length;
++  check(
++    "two concurrent renames at the same version yield one winner and one conflict",
++    renameSuccesses === 1 && renameConflicts === 1,
++    { renameSuccesses, renameConflicts },
++  );
++  evidence.optimisticConcurrency = {
++    renamed: { id: renamed.id.toString(), title: renamed.title, version: renamed.version },
++    stale: stale.ok ? "accepted" : stale.error,
++    concurrent: { renameSuccesses, renameConflicts },
++  };
++
++  const pagerCount = 1200;
++  yield* seedPager(pagerCount);
++  const firstPage = yield* pageKeyset("pager", null, 50);
++  check(
++    "pager page has tied timestamps",
++    new Set(firstPage.map((row) => row.updated_at.toISOString())).size === 1,
++    firstPage[0]?.updated_at.toISOString(),
++  );
++  let cursor: Cursor | null = null;
++  const allIds: bigint[] = [];
++  for (let pageIndex = 0; pageIndex < 100; pageIndex++) {
++    const page: ReadonlyArray<PageRow> = yield* pageKeyset("pager", cursor, 50);
++    if (page.length === 0) break;
++    allIds.push(...page.map((row) => row.id));
++    const last: PageRow = page[page.length - 1]!;
++    cursor = { updatedAt: last.updated_at, id: last.id };
++  }
++  const uniqueIds = new Set(allIds.map((id) => id.toString()));
++  check("keyset walk visits every row", allIds.length === pagerCount, allIds.length);
++  check("keyset walk has no duplicates", uniqueIds.size === pagerCount, uniqueIds.size);
++  check(
++    "keyset walk is strictly descending by id under tied timestamps",
++    allIds.every((id, index) => index === 0 || allIds[index - 1]! > id),
++  );
++  const plan = yield* explainKeyset("pager", 50);
++  check("keyset page uses conversation_page_idx", plan.includes("conversation_page_idx"), plan);
++
++  yield* deletePagerExtras;
++  yield* resetPagerTimestamps;
++  const offsetFirst = yield* pageOffset("pager", 0, 50);
++  yield* insertPagerRow("extra-offset");
++  const offsetSecond = yield* pageOffset("pager", 50, 50);
++  const offsetFirstIds = new Set(offsetFirst.map((row) => row.id.toString()));
++  const offsetDuplicates = offsetSecond
++    .filter((row) => offsetFirstIds.has(row.id.toString()))
++    .map((row) => row.id.toString());
++  check(
++    "offset page two duplicates a row after an insert at the top",
++    offsetDuplicates.length === 1,
++    offsetDuplicates,
++  );
++
++  yield* deletePagerExtras;
++  yield* resetPagerTimestamps;
++  const keysetFirst = yield* pageKeyset("pager", null, 50);
++  const keysetLast = keysetFirst[keysetFirst.length - 1]!;
++  const keysetCursor = { updatedAt: keysetLast.updated_at, id: keysetLast.id };
++  yield* insertPagerRow("extra-keyset");
++  const keysetSecond = yield* pageKeyset("pager", keysetCursor, 50);
++  const keysetFirstIds = new Set(keysetFirst.map((row) => row.id.toString()));
++  const keysetDuplicates = keysetSecond
++    .filter((row) => keysetFirstIds.has(row.id.toString()))
++    .map((row) => row.id.toString());
++  check(
++    "keyset page two has no duplicate after the same insert",
++    keysetDuplicates.length === 0,
++    keysetDuplicates,
++  );
++  evidence.pagination = {
++    rows: pagerCount,
++    pageSize: 50,
++    tiedTimestamps: true,
++    keyset: {
++      visited: allIds.length,
++      unique: uniqueIds.size,
++      descending: true,
++      planUsesIndex: plan.includes("conversation_page_idx"),
++      plan,
++      afterTopInsert: {
++        firstPageLastId: keysetLast.id.toString(),
++        secondPageFirstId: keysetSecond[0]?.id.toString(),
++        duplicates: keysetDuplicates,
++      },
++    },
++    offset: {
++      afterTopInsert: {
++        firstPageLastId: offsetFirst[offsetFirst.length - 1]!.id.toString(),
++        secondPageFirstId: offsetSecond[0]?.id.toString(),
++        duplicates: offsetDuplicates,
++      },
++    },
++  };
++
++  const rawDuplicate = yield* attempt(
++    sql`
++      INSERT INTO conversation (owner_id, submission_key, payload_hash, title)
++      VALUES ('alice', 'draft-1', 'raw', 'raw duplicate')
++    `,
++  );
++  check(
++    "raw duplicate insert is a typed UniqueViolation",
++    !rawDuplicate.ok &&
++      rawDuplicate.error.tag === "SqlError" &&
++      rawDuplicate.error.reason === "UniqueViolation",
++    rawDuplicate,
++  );
++
++  const idRows = yield* sql<{ id: bigint }>`
++    SELECT id FROM conversation WHERE owner_id = 'alice' LIMIT 1
++  `;
++  const wrongDecode = yield* attempt(
++    Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.Number }))(idRows[0]),
++  );
++  check(
++    "decoding an int8 id as Schema.Number fails at the boundary",
++    !wrongDecode.ok && wrongDecode.error.tag === "SchemaError",
++    wrongDecode,
++  );
++
++  yield* sql`
++    INSERT INTO conversation (owner_id, submission_key, payload_hash, title, receipt)
++    VALUES (
++      'corrupt',
++      'corrupt-1',
++      ${hashText("Corrupt")},
++      'Corrupt',
++      ${JSON.stringify({ conversationId: "not-a-number" })}::jsonb
++    )
++  `;
++  const corrupt = yield* attempt(acceptance.accept(submit("corrupt", "corrupt-1", "Corrupt")));
++  check(
++    "a malformed stored receipt is a typed ReceiptDecodeError",
++    !corrupt.ok && corrupt.error.tag === "ReceiptDecodeError",
++    corrupt,
++  );
++  const corruptCounts = yield* store.countSubmission("corrupt", "corrupt-1");
++  check(
++    "a malformed receipt creates no message or accepted turn",
++    corruptCounts.conversations === 1 && corruptCounts.messages === 0 && corruptCounts.turns === 0,
++    corruptCounts,
++  );
++
++  const refused = yield* attempt(
++    Effect.gen(function* () {
++      const other = yield* SqlClient.SqlClient;
++      yield* other`SELECT 1`;
++    }).pipe(Effect.provide(clientLayer(1))),
++  );
++  check(
++    "a refused connection is a typed SqlError",
++    !refused.ok && refused.error.tag === "SqlError",
++    refused,
++  );
++  evidence.typedFailures = {
++    rawDuplicate: rawDuplicate.ok ? "accepted" : rawDuplicate.error,
++    wrongDecode: wrongDecode.ok ? "decoded" : wrongDecode.error,
++    corruptReceipt: corrupt.ok ? "accepted" : corrupt.error,
++    corruptCounts,
++    refusedConnection: refused.ok ? "connected" : refused.error,
++  };
++
++  const leaky = yield* attempt(
++    Effect.gen(function* () {
++      const outer = yield* SqlClient.SqlClient;
++      return yield* outer.withTransaction(
++        Effect.gen(function* () {
++          yield* store.insertConversation({
++            ownerId: "leak",
++            submissionKey: "leak-1",
++            payloadHash: hashText("leak"),
++            title: "leak",
++          });
++          yield* store
++            .insertAudit("leak", "detached client write")
++            .pipe(Effect.provide(clientLayer(port)));
++          return yield* new SimulatedFailure({ after: "detached audit" });
++        }),
++      );
++    }),
++  );
++  check(
++    "leaky acceptance fails after the detached write",
++    !leaky.ok && leaky.error.tag === "SimulatedFailure",
++    leaky,
++  );
++  const leakCounts = yield* store.countSubmission("leak", "leak-1");
++  check(
++    "the store write owned by the outer transaction rolls back",
++    leakCounts.conversations === 0 && leakCounts.messages === 0 && leakCounts.turns === 0,
++    leakCounts,
++  );
++  const auditCount = yield* store.auditCount;
++  check("the detached client write survives the rollback", auditCount === 1, auditCount);
++  evidence.transactionOwnership = {
++    outerStoreWriteAfterRollback: leakCounts,
++    detachedAuditRows: auditCount,
++  };
++
++  const naiveIds = yield* Effect.all(
++    [
++      store.insertNaive({
++        ownerId: "naive",
++        submissionKey: "naive-1",
++        payloadHash: "h",
++        text: "hello",
++      }),
++      store.insertNaive({
++        ownerId: "naive",
++        submissionKey: "naive-1",
++        payloadHash: "h",
++        text: "hello",
++      }),
++    ],
++    { concurrency: 2 },
++  );
++  const naiveRows = yield* sql<{ n: number }>`
++    SELECT count(*)::int AS n
++    FROM naive_conversation
++    WHERE owner_id = 'naive' AND submission_key = 'naive-1'
++  `;
++  check(
++    "without the unique constraint the same race writes two rows",
++    naiveRows[0]?.n === 2,
++    naiveRows[0]?.n,
++  );
++  evidence.negativeControls = {
++    naiveRows: naiveRows[0]?.n,
++    naiveIds: naiveIds.map((id) => id.toString()),
++  };
++
++  const built = keysetPage("pager", null, 50);
++  const taggedFirstPageSql =
++    "SELECT id, updated_at FROM conversation WHERE owner_id = $1 ORDER BY updated_at DESC, id DESC LIMIT $2";
++  check(
++    "the hand-written builder emits the same first-page SQL text",
++    built.text === taggedFirstPageSql,
++    built.text,
++  );
++  evidence.builderComparison = {
++    firstPageSqlMatchesTaggedSql: built.text === taggedFirstPageSql,
++    builderText: built.text,
++  };
++
++  evidence.checks = checks;
++});
++
++const program = main.pipe(
++  Effect.provide(Layer.merge(Acceptance.layer, ConversationStore.layer)),
++  Effect.provide(clientLayer(port)),
++  Effect.ensuring(
++    Effect.sync(() => {
++      mkdirSync(results, { recursive: true });
++      evidence.checks = checks;
++      writeFileSync(
++        evidencePath,
++        JSON.stringify(
++          evidence,
++          (_key, value) => (typeof value === "bigint" ? value.toString() : value),
++          2,
++        ),
++      );
++      console.log(
++        JSON.stringify(
++          {
++            checks: checks.length,
++            failed: checks.filter((check) => !check.ok).length,
++            evidence: evidencePath,
++          },
++          null,
++          2,
++        ),
++      );
++    }),
++  ),
++);
++
++await Effect.runPromise(program);
+diff --git a/spikes/12-first-message-acceptance/src/pagination.ts b/spikes/12-first-message-acceptance/src/pagination.ts
+new file mode 100644
+index 0000000..6231f2f
+--- /dev/null
++++ b/spikes/12-first-message-acceptance/src/pagination.ts
+@@ -0,0 +1,123 @@
++import { Effect } from "effect";
++import { SqlClient } from "effect/sql";
++
++export interface PageRow {
++  readonly id: bigint;
++  readonly updated_at: Date;
++}
++
++export interface Cursor {
++  readonly updatedAt: Date;
++  readonly id: bigint;
++}
++
++export const seedPager = (count: number) =>
++  Effect.gen(function* () {
++    const sql = yield* SqlClient.SqlClient;
++    yield* sql`
++      INSERT INTO conversation (owner_id, submission_key, payload_hash, title, created_at, updated_at)
++      SELECT
++        'pager',
++        'page-' || g,
++        'seed',
++        'page ' || g,
++        TIMESTAMPTZ '2026-01-01 00:00:00+00',
++        TIMESTAMPTZ '2026-01-01 00:00:00+00'
++      FROM generate_series(1, ${count}) AS g
++      ON CONFLICT (owner_id, submission_key) DO NOTHING
++    `;
++    yield* sql`ANALYZE conversation`;
++  });
++
++export const resetPagerTimestamps = Effect.gen(function* () {
++  const sql = yield* SqlClient.SqlClient;
++  yield* sql`
++    UPDATE conversation
++    SET updated_at = TIMESTAMPTZ '2026-01-01 00:00:00+00'
++    WHERE owner_id = 'pager'
++  `;
++});
++
++export const insertPagerRow = (submissionKey: string) =>
++  Effect.gen(function* () {
++    const sql = yield* SqlClient.SqlClient;
++    const rows = yield* sql<{ id: bigint }>`
++      INSERT INTO conversation (owner_id, submission_key, payload_hash, title, created_at, updated_at)
++      VALUES (
++        'pager',
++        ${submissionKey},
++        'seed',
++        'extra',
++        TIMESTAMPTZ '2026-01-01 00:00:00+00',
++        TIMESTAMPTZ '2026-01-01 00:00:00+00'
++      )
++      RETURNING id
++    `;
++    return rows[0]!.id;
++  });
++
++export const deletePagerExtras = Effect.gen(function* () {
++  const sql = yield* SqlClient.SqlClient;
++  yield* sql`
++    DELETE FROM conversation
++    WHERE owner_id = 'pager' AND submission_key LIKE 'extra-%'
++  `;
++});
++
++export const movePagerRowOlder = (id: bigint) =>
++  Effect.gen(function* () {
++    const sql = yield* SqlClient.SqlClient;
++    yield* sql`
++      UPDATE conversation
++      SET updated_at = TIMESTAMPTZ '2020-01-01 00:00:00+00'
++      WHERE id = ${id}
++    `;
++  });
++
++export const pageKeyset = (ownerId: string, cursor: Cursor | null, limit: number) =>
++  Effect.gen(function* () {
++    const sql = yield* SqlClient.SqlClient;
++    if (cursor === null) {
++      return yield* sql<PageRow>`
++        SELECT id, updated_at
++        FROM conversation
++        WHERE owner_id = ${ownerId}
++        ORDER BY updated_at DESC, id DESC
++        LIMIT ${limit}
++      `;
++    }
++    return yield* sql<PageRow>`
++      SELECT id, updated_at
++      FROM conversation
++      WHERE owner_id = ${ownerId}
++        AND (updated_at, id) < (${cursor.updatedAt}::timestamptz, ${cursor.id}::bigint)
++      ORDER BY updated_at DESC, id DESC
++      LIMIT ${limit}
++    `;
++  });
++
++export const pageOffset = (ownerId: string, offset: number, limit: number) =>
++  Effect.gen(function* () {
++    const sql = yield* SqlClient.SqlClient;
++    return yield* sql<PageRow>`
++      SELECT id, updated_at
++      FROM conversation
++      WHERE owner_id = ${ownerId}
++      ORDER BY updated_at DESC, id DESC
++      LIMIT ${limit} OFFSET ${offset}
++    `;
++  });
++
++export const explainKeyset = (ownerId: string, limit: number) =>
++  Effect.gen(function* () {
++    const sql = yield* SqlClient.SqlClient;
++    const rows = yield* sql<Record<string, string>>`
++      EXPLAIN
++      SELECT id, updated_at
++      FROM conversation
++      WHERE owner_id = ${ownerId}
++      ORDER BY updated_at DESC, id DESC
++      LIMIT ${limit}
++    `;
++    return rows.map((row) => Object.values(row)[0] ?? "").join("\n");
++  });
+diff --git a/spikes/12-first-message-acceptance/src/schema.ts b/spikes/12-first-message-acceptance/src/schema.ts
+new file mode 100644
+index 0000000..3623b3a
+--- /dev/null
++++ b/spikes/12-first-message-acceptance/src/schema.ts
+@@ -0,0 +1,64 @@
++import { createHash } from "node:crypto";
++import { Effect, Schema } from "effect";
++
++export const SubmitInput = Schema.Struct({
++  ownerId: Schema.NonEmptyString,
++  submissionKey: Schema.NonEmptyString,
++  text: Schema.NonEmptyString,
++});
++export type SubmitInput = typeof SubmitInput.Type;
++
++export const Receipt = Schema.Struct({
++  conversationId: Schema.BigIntFromString,
++  messageId: Schema.BigIntFromString,
++  turnId: Schema.BigIntFromString,
++  acceptedAt: Schema.String,
++});
++export type Receipt = typeof Receipt.Type;
++
++export const receiptRecord = (receipt: Receipt) => ({
++  conversationId: receipt.conversationId.toString(),
++  messageId: receipt.messageId.toString(),
++  turnId: receipt.turnId.toString(),
++  acceptedAt: receipt.acceptedAt,
++});
++
++export const canonicalReceipt = (receipt: Receipt): string =>
++  JSON.stringify(receiptRecord(receipt));
++
++export const decodeReceipt = (raw: unknown): Effect.Effect<Receipt, ReceiptDecodeError> =>
++  Schema.decodeUnknownEffect(Receipt)(raw).pipe(
++    Effect.mapError((cause) => new ReceiptDecodeError({ cause })),
++  );
++
++export const hashText = (text: string): string => createHash("sha256").update(text).digest("hex");
++
++export class SubmissionConflict extends Schema.TaggedError<SubmissionConflict>()(
++  "SubmissionConflict",
++  {
++    ownerId: Schema.String,
++    submissionKey: Schema.String,
++    acceptedPayloadHash: Schema.String,
++    receivedPayloadHash: Schema.String,
++  },
++) {}
++
++export class VersionConflict extends Schema.TaggedError<VersionConflict>()("VersionConflict", {
++  conversationId: Schema.BigInt,
++  expectedVersion: Schema.Int,
++  actualVersion: Schema.Int,
++}) {}
++
++export class ReceiptDecodeError extends Schema.TaggedError<ReceiptDecodeError>()(
++  "ReceiptDecodeError",
++  { cause: Schema.Defect() },
++) {}
++
++export class SimulatedFailure extends Schema.TaggedError<SimulatedFailure>()("SimulatedFailure", {
++  after: Schema.String,
++}) {}
++
++export class RaceBarrierTimeout extends Schema.TaggedError<RaceBarrierTimeout>()(
++  "RaceBarrierTimeout",
++  { key: Schema.Int },
++) {}
+diff --git a/spikes/12-first-message-acceptance/src/store.ts b/spikes/12-first-message-acceptance/src/store.ts
+new file mode 100644
+index 0000000..7643272
+--- /dev/null
++++ b/spikes/12-first-message-acceptance/src/store.ts
+@@ -0,0 +1,258 @@
++import { Context, Effect, Layer, Option } from "effect";
++import { SqlClient, SqlError } from "effect/sql";
++import type { Receipt } from "./schema.ts";
++import { receiptRecord, VersionConflict } from "./schema.ts";
++
++export interface ConversationRow {
++  readonly id: bigint;
++  readonly payload_hash: string;
++  readonly receipt: unknown;
++  readonly title: string;
++  readonly version: number;
++}
++
++export interface Counts {
++  readonly conversations: number;
++  readonly messages: number;
++  readonly turns: number;
++}
++
++type StoreEffect<A, E = SqlError.SqlError> = Effect.Effect<A, E, SqlClient.SqlClient>;
++
++export class ConversationStore extends Context.Service<
++  ConversationStore,
++  {
++    readonly insertConversation: (input: {
++      ownerId: string;
++      submissionKey: string;
++      payloadHash: string;
++      title: string;
++    }) => StoreEffect<Option.Option<ConversationRow>>;
++    readonly findConversation: (
++      ownerId: string,
++      submissionKey: string,
++    ) => StoreEffect<Option.Option<ConversationRow>>;
++    readonly insertMessage: (
++      conversationId: bigint,
++      content: string,
++    ) => StoreEffect<{ id: bigint }>;
++    readonly insertTurn: (messageId: bigint) => StoreEffect<{ id: bigint; accepted_at: Date }>;
++    readonly saveReceipt: (conversationId: bigint, receipt: Receipt) => StoreEffect<void>;
++    readonly rename: (
++      conversationId: bigint,
++      expectedVersion: number,
++      title: string,
++    ) => StoreEffect<
++      { id: bigint; title: string; version: number },
++      VersionConflict | SqlError.SqlError
++    >;
++    readonly counts: (ownerId: string) => StoreEffect<Counts>;
++    readonly countSubmission: (ownerId: string, submissionKey: string) => StoreEffect<Counts>;
++    readonly backendPid: StoreEffect<number>;
++    readonly insertNaive: (input: {
++      ownerId: string;
++      submissionKey: string;
++      payloadHash: string;
++      text: string;
++    }) => StoreEffect<bigint>;
++    readonly insertAudit: (ownerId: string, note: string) => StoreEffect<void>;
++    readonly auditCount: StoreEffect<number>;
++    readonly truncate: StoreEffect<void>;
++  }
++>()("smartex/spike12/ConversationStore") {
++  static readonly layer = Layer.effect(
++    ConversationStore,
++    Effect.gen(function* () {
++      const insertConversation = Effect.fn("ConversationStore.insertConversation")(
++        function* (input: {
++          ownerId: string;
++          submissionKey: string;
++          payloadHash: string;
++          title: string;
++        }) {
++          const sql = yield* SqlClient.SqlClient;
++          const rows = yield* sql<ConversationRow>`
++        INSERT INTO conversation (owner_id, submission_key, payload_hash, title)
++        VALUES (${input.ownerId}, ${input.submissionKey}, ${input.payloadHash}, ${input.title})
++        ON CONFLICT (owner_id, submission_key) DO NOTHING
++        RETURNING id, payload_hash, receipt, title, version
++      `;
++          return Option.fromNullishOr(rows[0]);
++        },
++      );
++
++      const findConversation = Effect.fn("ConversationStore.findConversation")(function* (
++        ownerId: string,
++        submissionKey: string,
++      ) {
++        const sql = yield* SqlClient.SqlClient;
++        const rows = yield* sql<ConversationRow>`
++        SELECT id, payload_hash, receipt, title, version
++        FROM conversation
++        WHERE owner_id = ${ownerId} AND submission_key = ${submissionKey}
++      `;
++        return Option.fromNullishOr(rows[0]);
++      });
++
++      const insertMessage = Effect.fn("ConversationStore.insertMessage")(function* (
++        conversationId: bigint,
++        content: string,
++      ) {
++        const sql = yield* SqlClient.SqlClient;
++        const rows = yield* sql<{ id: bigint }>`
++        INSERT INTO message (conversation_id, role, content)
++        VALUES (${conversationId}, 'user', ${content})
++        RETURNING id
++      `;
++        return Option.getOrThrow(Option.fromNullishOr(rows[0]));
++      });
++
++      const insertTurn = Effect.fn("ConversationStore.insertTurn")(function* (messageId: bigint) {
++        const sql = yield* SqlClient.SqlClient;
++        const rows = yield* sql<{ id: bigint; accepted_at: Date }>`
++        INSERT INTO turn (message_id, status)
++        VALUES (${messageId}, 'accepted')
++        RETURNING id, accepted_at
++      `;
++        return Option.getOrThrow(Option.fromNullishOr(rows[0]));
++      });
++
++      const saveReceipt = Effect.fn("ConversationStore.saveReceipt")(function* (
++        conversationId: bigint,
++        receipt: Receipt,
++      ) {
++        const sql = yield* SqlClient.SqlClient;
++        yield* sql`
++        UPDATE conversation
++        SET receipt = ${JSON.stringify(receiptRecord(receipt))}::jsonb
++        WHERE id = ${conversationId}
++      `;
++      });
++
++      const rename = Effect.fn("ConversationStore.rename")(function* (
++        conversationId: bigint,
++        expectedVersion: number,
++        title: string,
++      ): Effect.fn.Return<
++        { id: bigint; title: string; version: number },
++        VersionConflict | SqlError.SqlError,
++        SqlClient.SqlClient
++      > {
++        const sql = yield* SqlClient.SqlClient;
++        const rows = yield* sql<{ id: bigint; title: string; version: number }>`
++        UPDATE conversation
++        SET title = ${title}, version = version + 1, updated_at = now()
++        WHERE id = ${conversationId} AND version = ${expectedVersion}
++        RETURNING id, title, version
++      `;
++        const updated = Option.fromNullishOr(rows[0]);
++        if (Option.isSome(updated)) return updated.value;
++        const current = yield* sql<{ version: number }>`
++        SELECT version FROM conversation WHERE id = ${conversationId}
++      `;
++        const actual = Option.getOrThrow(Option.fromNullishOr(current[0])).version;
++        return yield* new VersionConflict({
++          conversationId,
++          expectedVersion,
++          actualVersion: actual,
++        });
++      });
++
++      const counts = Effect.fn("ConversationStore.counts")(function* (ownerId: string) {
++        const sql = yield* SqlClient.SqlClient;
++        const rows = yield* sql<Counts>`
++        SELECT
++          (SELECT count(*) FROM conversation c WHERE c.owner_id = ${ownerId})::int AS conversations,
++          (SELECT count(*) FROM message m
++             JOIN conversation c ON c.id = m.conversation_id
++            WHERE c.owner_id = ${ownerId})::int AS messages,
++          (SELECT count(*) FROM turn t
++             JOIN message m ON m.id = t.message_id
++             JOIN conversation c ON c.id = m.conversation_id
++            WHERE c.owner_id = ${ownerId})::int AS turns
++      `;
++        return Option.getOrThrow(Option.fromNullishOr(rows[0]));
++      });
++
++      const countSubmission = Effect.fn("ConversationStore.countSubmission")(function* (
++        ownerId: string,
++        submissionKey: string,
++      ) {
++        const sql = yield* SqlClient.SqlClient;
++        const rows = yield* sql<Counts>`
++        SELECT
++          (SELECT count(*) FROM conversation c
++            WHERE c.owner_id = ${ownerId} AND c.submission_key = ${submissionKey})::int AS conversations,
++          (SELECT count(*) FROM message m
++             JOIN conversation c ON c.id = m.conversation_id
++            WHERE c.owner_id = ${ownerId} AND c.submission_key = ${submissionKey})::int AS messages,
++          (SELECT count(*) FROM turn t
++             JOIN message m ON m.id = t.message_id
++             JOIN conversation c ON c.id = m.conversation_id
++            WHERE c.owner_id = ${ownerId} AND c.submission_key = ${submissionKey})::int AS turns
++      `;
++        return Option.getOrThrow(Option.fromNullishOr(rows[0]));
++      });
++
++      const backendPid = Effect.gen(function* () {
++        const sql = yield* SqlClient.SqlClient;
++        const rows = yield* sql<{ pid: number }>`SELECT pg_backend_pid()::int AS pid`;
++        return Option.getOrThrow(Option.fromNullishOr(rows[0])).pid;
++      });
++
++      const insertNaive = Effect.fn("ConversationStore.insertNaive")(function* (input: {
++        ownerId: string;
++        submissionKey: string;
++        payloadHash: string;
++        text: string;
++      }) {
++        const sql = yield* SqlClient.SqlClient;
++        yield* sql`SELECT pg_sleep(0.05)`;
++        const rows = yield* sql<{ id: bigint }>`
++        INSERT INTO naive_conversation (owner_id, submission_key, payload_hash, text)
++        VALUES (${input.ownerId}, ${input.submissionKey}, ${input.payloadHash}, ${input.text})
++        RETURNING id
++      `;
++        return Option.getOrThrow(Option.fromNullishOr(rows[0])).id;
++      });
++
++      const insertAudit = Effect.fn("ConversationStore.insertAudit")(function* (
++        ownerId: string,
++        note: string,
++      ) {
++        const sql = yield* SqlClient.SqlClient;
++        yield* sql`INSERT INTO audit (owner_id, note) VALUES (${ownerId}, ${note})`;
++      });
++
++      const auditCount = Effect.gen(function* () {
++        const sql = yield* SqlClient.SqlClient;
++        const rows = yield* sql<{ n: number }>`SELECT count(*)::int AS n FROM audit`;
++        return Option.getOrThrow(Option.fromNullishOr(rows[0])).n;
++      });
++
++      const truncate = Effect.gen(function* () {
++        const sql = yield* SqlClient.SqlClient;
++        yield* sql`
++        TRUNCATE conversation, message, turn, audit, naive_conversation
++        RESTART IDENTITY CASCADE
++      `;
++      });
++
++      return ConversationStore.of({
++        insertConversation,
++        findConversation,
++        insertMessage,
++        insertTurn,
++        saveReceipt,
++        rename,
++        counts,
++        countSubmission,
++        backendPid,
++        insertNaive,
++        insertAudit,
++        auditCount,
++        truncate,
++      });
++    }),
++  );
++}
+diff --git a/spikes/12-first-message-acceptance/tsconfig.json b/spikes/12-first-message-acceptance/tsconfig.json
+new file mode 100644
+index 0000000..54ed05e
+--- /dev/null
++++ b/spikes/12-first-message-acceptance/tsconfig.json
+@@ -0,0 +1,16 @@
++{
++  "compilerOptions": {
++    "target": "ES2024",
++    "module": "ESNext",
++    "moduleResolution": "Bundler",
++    "allowImportingTsExtensions": true,
++    "verbatimModuleSyntax": true,
++    "erasableSyntaxOnly": true,
++    "strict": true,
++    "noUncheckedIndexedAccess": true,
++    "noEmit": true,
++    "skipLibCheck": true,
++    "types": ["node"]
++  },
++  "include": ["src/**/*.ts"]
++}

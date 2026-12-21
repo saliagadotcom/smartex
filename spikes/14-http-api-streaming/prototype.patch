@@ -1,0 +1,1234 @@
+diff --git a/apps/server/package.json b/apps/server/package.json
+index 444dfb0..2e2eac6 100644
+--- a/apps/server/package.json
++++ b/apps/server/package.json
+@@ -5,0 +6 @@
++    "@effect/platform-node": "4.2.1",
+diff --git a/apps/server/src/p1-fixture.ts b/apps/server/src/p1-fixture.ts
+new file mode 100644
+index 0000000..baa0f2d
+--- /dev/null
++++ b/apps/server/src/p1-fixture.ts
+@@ -0,0 +1,357 @@
++// Controlled fixture for the P1.3 reconnect study. It is not the production
++// server: it owns each turn, publishes named SSE events with a UTF-16 cursor,
++// replays from any retained cursor, keeps one bounded queue per subscriber and
++// lets a client stop one answer without detaching the others.
++import { once } from "node:events";
++import { createServer } from "node:http";
++import { NodeHttpServer } from "@effect/platform-node";
++import { P1 } from "@smartex/domain";
++import {
++  Cause,
++  Context,
++  Effect,
++  Exit,
++  Fiber,
++  Layer,
++  ManagedRuntime,
++  Queue,
++  Ref,
++  Semaphore,
++  Stream,
++} from "effect";
++import { HttpRouter } from "effect/http";
++import { HttpApiBuilder } from "effect/http-api";
++
++type Subscriber = Queue.Queue<P1.Event, Cause.Done>;
++
++interface Turn {
++  readonly id: string;
++  readonly question: string;
++  answer: string;
++  status: P1.TurnStatus;
++  readonly subscribers: Set<Subscriber>;
++  fiber?: Fiber.Fiber<void, never>;
++}
++
++interface Counters {
++  providerCalls: number;
++  completed: number;
++  stopped: number;
++  subscriptions: number;
++  subscribers: number;
++  replayed: number;
++  live: number;
++  dropped: number;
++  maxQueueDepth: number;
++  saved: number;
++}
++
++interface Options {
++  readonly delayMs: number;
++  readonly chunks: (question: string) => ReadonlyArray<string>;
++  readonly queueCapacity: number;
++}
++
++// The scripted provider answer. Multibyte text makes the UTF-16 cursor and the
++// surrogate-pair rejection observable.
++export const scriptedReply = (question: string): ReadonlyArray<string> => [
++  "Message received. ",
++  "你好，世界 ",
++  "🌍 café ",
++  "naïve résumé ",
++  `You wrote: ${question}`,
++];
++
++class Turns extends Context.Service<
++  Turns,
++  {
++    history: Effect.Effect<P1.History>;
++    send: (question: string) => Effect.Effect<Stream.Stream<P1.Event>>;
++    resume: (
++      id: string,
++      cursor: number,
++    ) => Effect.Effect<Stream.Stream<P1.Event>, P1.TurnNotFound | P1.CursorOutOfRange>;
++    stop: (id: string) => Effect.Effect<{ stopped: boolean }, P1.TurnNotFound>;
++    stats: Effect.Effect<P1.Stats>;
++  }
++>()("p1-fixture/Turns") {}
++
++const started = (turn: Turn): P1.Event => ({
++  event: "started",
++  data: { turnId: turn.id, question: turn.question },
++});
++
++const delta = (turn: Turn, text: string): P1.Event => ({
++  event: "delta",
++  data: { turnId: turn.id, text, cursor: turn.answer.length },
++});
++
++const finished = (turn: Turn): P1.Event => ({
++  event: turn.status === "done" ? "done" : "stopped",
++  data: { turnId: turn.id, answer: turn.answer },
++});
++
++const isFinished = (event: P1.Event) => event.event === "done" || event.event === "stopped";
++
++// A cursor is a UTF-16 code-unit offset. It may point anywhere between
++// characters, including before and after a surrogate pair, but not inside one:
++// slicing there would emit a lone surrogate and corrupt the answer.
++const cursorRejection = (answer: string, cursor: number): P1.CursorRejection | undefined => {
++  if (!Number.isInteger(cursor)) return "not-integer";
++  if (cursor < 0) return "negative";
++  if (cursor > answer.length) return "future";
++  if (cursor > 0 && cursor < answer.length) {
++    const before = answer.charCodeAt(cursor - 1);
++    const after = answer.charCodeAt(cursor);
++    const high = before >= 0xd800 && before <= 0xdbff;
++    const low = after >= 0xdc00 && after <= 0xdfff;
++    if (high && low) return "splits-character";
++  }
++  return undefined;
++};
++
++const turnsLayer = (options: Options) =>
++  Layer.effect(
++    Turns,
++    Effect.gen(function* () {
++      const scope = yield* Effect.scope;
++      const lock = yield* Semaphore.make(1);
++      const turns = yield* Ref.make(new Map<string, Turn>());
++      const counters = yield* Ref.make<Counters>({
++        providerCalls: 0,
++        completed: 0,
++        stopped: 0,
++        subscriptions: 0,
++        subscribers: 0,
++        replayed: 0,
++        live: 0,
++        dropped: 0,
++        maxQueueDepth: 0,
++        saved: 0,
++      });
++
++      const find = (id: string) => Ref.get(turns).pipe(Effect.map((all) => all.get(id)));
++
++      const count = (update: (all: Counters) => Counters) => Ref.update(counters, update);
++
++      // Offers one event per subscriber. A full queue drops its oldest event and
++      // keeps the newest, so a slow reader loses text but always receives the
++      // terminal event; the cursor on the next delta reveals the gap.
++      const publish = (turn: Turn, event: P1.Event) =>
++        Effect.forEach(
++          turn.subscribers,
++          (subscriber) =>
++            Effect.gen(function* () {
++              const depth = yield* Queue.size(subscriber);
++              yield* count((all) => ({
++                ...all,
++                maxQueueDepth: Math.max(all.maxQueueDepth, depth),
++                dropped: all.dropped + (depth >= options.queueCapacity ? 1 : 0),
++              }));
++              yield* Queue.offer(subscriber, event);
++            }),
++          { discard: true },
++        );
++
++      const append = (id: string, text: string) =>
++        lock.withPermit(
++          Effect.gen(function* () {
++            const turn = yield* find(id);
++            if (!turn || turn.status !== "streaming") return;
++            turn.answer += text;
++            yield* publish(turn, delta(turn, text));
++          }),
++        );
++
++      const finalize = (id: string, status: "done" | "stopped") =>
++        Effect.uninterruptible(
++          Effect.gen(function* () {
++            const turn = yield* lock.withPermit(
++              Effect.gen(function* () {
++                const current = yield* find(id);
++                if (!current || current.status !== "streaming") return undefined;
++                current.status = status;
++                return current;
++              }),
++            );
++            if (!turn) return;
++            yield* count((all) => ({
++              ...all,
++              completed: all.completed + (status === "done" ? 1 : 0),
++              stopped: all.stopped + (status === "stopped" ? 1 : 0),
++              saved: all.saved + 1,
++            }));
++            yield* lock.withPermit(
++              Effect.gen(function* () {
++                yield* publish(turn, finished(turn));
++                yield* Effect.forEach(turn.subscribers, (subscriber) => Queue.end(subscriber), {
++                  discard: true,
++                });
++                turn.subscribers.clear();
++              }),
++            );
++          }),
++        );
++
++      const produce = (turn: Turn) =>
++        Effect.gen(function* () {
++          yield* count((all) => ({ ...all, providerCalls: all.providerCalls + 1 }));
++          for (const text of options.chunks(turn.question)) {
++            yield* Effect.sleep(`${options.delayMs} millis`);
++            yield* append(turn.id, text);
++          }
++        }).pipe(
++          Effect.onExit((exit) =>
++            finalize(turn.id, Exit.isSuccess(exit) ? "done" : "stopped").pipe(
++              Effect.catchCause((cause) =>
++                Effect.sync(() => console.error("p1 fixture finalize failed", cause)),
++              ),
++            ),
++          ),
++        );
++
++      const open = (turn: Turn, cursor: number) =>
++        lock.withPermit(
++          Effect.gen(function* () {
++            const backlog = turn.answer.slice(cursor);
++            yield* count((all) => ({
++              ...all,
++              subscriptions: all.subscriptions + 1,
++              replayed: all.replayed + backlog.length,
++            }));
++            const replay = backlog ? Stream.make(delta(turn, backlog)) : Stream.empty;
++            const head = Stream.make(started(turn));
++            if (turn.status !== "streaming")
++              return Stream.concat(head, Stream.concat(replay, Stream.make(finished(turn))));
++            const subscriber = yield* Queue.sliding<P1.Event, Cause.Done>(options.queueCapacity);
++            turn.subscribers.add(subscriber);
++            yield* count((all) => ({ ...all, subscribers: all.subscribers + 1 }));
++            const live = Stream.fromQueue(subscriber).pipe(
++              Stream.tap(() => count((all) => ({ ...all, live: all.live + 1 }))),
++            );
++            return Stream.concat(head, Stream.concat(replay, live)).pipe(
++              Stream.takeUntil(isFinished),
++              Stream.ensuring(
++                Effect.gen(function* () {
++                  yield* lock.withPermit(
++                    Effect.sync(() => {
++                      turn.subscribers.delete(subscriber);
++                    }),
++                  );
++                  yield* count((all) => ({ ...all, subscribers: all.subscribers - 1 }));
++                  yield* Queue.shutdown(subscriber);
++                }),
++              ),
++            );
++          }),
++        );
++
++      return Turns.of({
++        history: Effect.gen(function* () {
++          const all = Array.from((yield* Ref.get(turns)).values());
++          return {
++            turns: all.map((turn) => ({
++              id: turn.id,
++              question: turn.question,
++              answer: turn.answer,
++              status: turn.status,
++              cursor: turn.answer.length,
++            })),
++            live: all.some((turn) => turn.status === "streaming"),
++          };
++        }),
++        send: (question) =>
++          Effect.gen(function* () {
++            const turn: Turn = {
++              id: crypto.randomUUID(),
++              question,
++              answer: "",
++              status: "streaming",
++              subscribers: new Set(),
++            };
++            yield* lock.withPermit(
++              Ref.update(turns, (all) => {
++                all.set(turn.id, turn);
++                return all;
++              }),
++            );
++            turn.fiber = yield* Effect.forkIn(produce(turn), scope);
++            return yield* open(turn, 0);
++          }),
++        resume: (id, cursor) =>
++          Effect.gen(function* () {
++            const turn = yield* find(id);
++            if (!turn) return yield* new P1.TurnNotFound({ turnId: id });
++            const rejection = cursorRejection(turn.answer, cursor);
++            if (rejection)
++              return yield* new P1.CursorOutOfRange({
++                turnId: id,
++                cursor,
++                answerLength: turn.answer.length,
++                reason: rejection,
++              });
++            return yield* open(turn, cursor);
++          }),
++        stop: (id) =>
++          Effect.gen(function* () {
++            const turn = yield* find(id);
++            if (!turn) return yield* new P1.TurnNotFound({ turnId: id });
++            if (turn.status !== "streaming" || !turn.fiber) return { stopped: false };
++            yield* Fiber.interrupt(turn.fiber);
++            return { stopped: true };
++          }),
++        stats: Effect.gen(function* () {
++          return { ...(yield* Ref.get(counters)), queueCapacity: options.queueCapacity };
++        }),
++      });
++    }),
++  );
++
++const handlers = HttpApiBuilder.group(P1.Api, "turns", (group) =>
++  group.handleAll({
++    history: () => Effect.flatMap(Turns, (turns) => turns.history),
++    send: ({ payload }) => Effect.flatMap(Turns, (turns) => turns.send(payload)),
++    resume: ({ params, query }) =>
++      Effect.flatMap(Turns, (turns) => turns.resume(params.id, query.cursor ?? 0)),
++    stop: ({ params }) => Effect.flatMap(Turns, (turns) => turns.stop(params.id)),
++    stats: () => Effect.flatMap(Turns, (turns) => turns.stats),
++  }),
++);
++
++export async function startFixture(
++  options: {
++    port?: number;
++    delayMs?: number;
++    chunks?: (question: string) => ReadonlyArray<string>;
++    queueCapacity?: number;
++  } = {},
++) {
++  const server = createServer();
++  const api = HttpApiBuilder.layer(P1.Api).pipe(Layer.provide(handlers));
++  const app = HttpRouter.serve(api).pipe(
++    Layer.provide(
++      NodeHttpServer.layer(() => server, { port: options.port ?? 0, host: "127.0.0.1" }),
++    ),
++    Layer.provide(
++      turnsLayer({
++        delayMs: options.delayMs ?? 250,
++        chunks: options.chunks ?? scriptedReply,
++        queueCapacity: options.queueCapacity ?? 8,
++      }),
++    ),
++  );
++  const runtime = ManagedRuntime.make(app);
++  void runtime.runFork(Layer.launch(app));
++  await once(server, "listening");
++  const address = server.address();
++  if (!address || typeof address === "string") throw new Error("No TCP listener");
++  return {
++    url: `http://127.0.0.1:${address.port}`,
++    port: address.port,
++    async close() {
++      await runtime.dispose();
++      server.close();
++      server.closeAllConnections();
++    },
++  };
++}
+diff --git a/apps/web/package.json b/apps/web/package.json
+index 5fc4873..0ef1d45 100644
+--- a/apps/web/package.json
++++ b/apps/web/package.json
+@@ -6,0 +7 @@
++    "effect": "4.2.1",
+diff --git a/apps/web/src/p1/client.ts b/apps/web/src/p1/client.ts
+new file mode 100644
+index 0000000..17ca697
+--- /dev/null
++++ b/apps/web/src/p1/client.ts
+@@ -0,0 +1,30 @@
++import { P1 } from "@smartex/domain";
++import { Context, Effect, Layer, ManagedRuntime } from "effect";
++import { FetchHttpClient } from "effect/http";
++import { HttpApiClient } from "effect/http-api";
++
++// The typed client for the turn contract. `baseUrl` is absolute in the Node
++// probes and can stay relative in the browser.
++export class P1Client extends Context.Service<P1Client, HttpApiClient.ForApi<typeof P1.Api>>()(
++  "p1-web/P1Client",
++) {}
++
++export const makeP1Client = (baseUrl: string) => {
++  const runtime = ManagedRuntime.make(
++    Layer.effect(P1Client, HttpApiClient.make(P1.Api, { baseUrl })).pipe(
++      Layer.provide(FetchHttpClient.layer),
++    ),
++  );
++  const call = <A, E>(f: (client: P1Client["Service"]) => Effect.Effect<A, E>) =>
++    runtime.runPromise(Effect.flatMap(P1Client, f));
++  return {
++    runtime,
++    history: () => call((client) => client.turns.history()),
++    send: (question: string) => call((client) => client.turns.send({ payload: question })),
++    resume: (id: string, cursor: number) =>
++      call((client) => client.turns.resume({ params: { id }, query: { cursor } })),
++    stop: (id: string) => call((client) => client.turns.stop({ params: { id } })),
++    stats: () => call((client) => client.turns.stats()),
++    dispose: () => runtime.dispose(),
++  };
++};
+diff --git a/packages/domain/src/index.ts b/packages/domain/src/index.ts
+index 53ea3a5..d7d7777 100644
+--- a/packages/domain/src/index.ts
++++ b/packages/domain/src/index.ts
+@@ -6,0 +7,2 @@ export type Turn = { question: string; answer: string };
++
++export * as P1 from "./p1.ts";
+diff --git a/packages/domain/src/p1.ts b/packages/domain/src/p1.ts
+new file mode 100644
+index 0000000..dad49da
+--- /dev/null
++++ b/packages/domain/src/p1.ts
+@@ -0,0 +1,105 @@
++import { Schema } from "effect";
++import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
++
++// Turn contract for the P1.3 reconnect fixture. The server owns each turn, so a
++// client can identify it, reattach at a UTF-16 cursor and stop one answer. The
++// cursor is a UTF-16 code-unit offset into the answer, matching JavaScript
++// string indices; a cursor that splits a surrogate pair is rejected.
++
++export const TurnStatus = Schema.Literals(["streaming", "done", "stopped"]);
++export type TurnStatus = typeof TurnStatus.Type;
++
++export const Turn = Schema.Struct({
++  id: Schema.String,
++  question: Schema.String,
++  answer: Schema.String,
++  status: TurnStatus,
++  cursor: Schema.Number,
++});
++export type Turn = typeof Turn.Type;
++
++export const History = Schema.Struct({
++  turns: Schema.Array(Turn),
++  live: Schema.Boolean,
++});
++export type History = typeof History.Type;
++
++const Started = Schema.Struct({
++  event: Schema.Literal("started"),
++  data: Schema.fromJsonString(Schema.Struct({ turnId: Schema.String, question: Schema.String })),
++});
++const Delta = Schema.Struct({
++  event: Schema.Literal("delta"),
++  data: Schema.fromJsonString(
++    Schema.Struct({ turnId: Schema.String, text: Schema.String, cursor: Schema.Number }),
++  ),
++});
++const Finished = Schema.Struct({
++  event: Schema.Literals(["done", "stopped"]),
++  data: Schema.fromJsonString(Schema.Struct({ turnId: Schema.String, answer: Schema.String })),
++});
++export const Event = Schema.Union([Started, Delta, Finished]);
++export type Event = typeof Event.Type;
++export type FinishedEvent = typeof Finished.Type;
++export type DeltaEvent = typeof Delta.Type;
++
++export const CursorRejection = Schema.Literals([
++  "negative",
++  "not-integer",
++  "future",
++  "splits-character",
++]);
++export type CursorRejection = typeof CursorRejection.Type;
++
++export class TurnNotFound extends Schema.TaggedError<TurnNotFound>()("P1TurnNotFound", {
++  turnId: Schema.String,
++}) {}
++
++export class CursorOutOfRange extends Schema.TaggedError<CursorOutOfRange>()("P1CursorOutOfRange", {
++  turnId: Schema.String,
++  cursor: Schema.Number,
++  answerLength: Schema.Number,
++  reason: CursorRejection,
++}) {}
++
++export const Stats = Schema.Struct({
++  providerCalls: Schema.Number,
++  completed: Schema.Number,
++  stopped: Schema.Number,
++  subscriptions: Schema.Number,
++  subscribers: Schema.Number,
++  replayed: Schema.Number,
++  live: Schema.Number,
++  dropped: Schema.Number,
++  maxQueueDepth: Schema.Number,
++  saved: Schema.Number,
++  queueCapacity: Schema.Number,
++});
++export type Stats = typeof Stats.Type;
++
++const Stream = HttpApiSchema.StreamSse({ events: Event, keepAlive: "15 seconds" });
++const StopResult = Schema.Struct({ stopped: Schema.Boolean });
++
++const Turns = HttpApiGroup.make("turns")
++  .add(
++    HttpApiEndpoint.get("history", "/", { success: History }),
++    HttpApiEndpoint.post("send", "/", { payload: Schema.String, success: Stream }),
++    HttpApiEndpoint.get("resume", "/:id/stream", {
++      params: { id: Schema.String },
++      query: { cursor: Schema.optional(Schema.NumberFromString) },
++      success: Stream,
++      error: [
++        TurnNotFound.pipe(HttpApiSchema.status(404)),
++        CursorOutOfRange.pipe(HttpApiSchema.status(400)),
++      ],
++    }),
++    HttpApiEndpoint.post("stop", "/:id/stop", {
++      params: { id: Schema.String },
++      success: StopResult,
++      error: TurnNotFound.pipe(HttpApiSchema.status(404)),
++    }),
++    HttpApiEndpoint.get("stats", "/stats", { success: Stats }),
++  )
++  .prefix("/turns");
++
++export class Api extends HttpApi.make("p1-fixture").add(Turns) {}
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index be9e435..feac80e 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -49,0 +50,3 @@ importers:
++      '@effect/platform-node':
++        specifier: 4.2.1
++        version: 4.2.1(effect@4.2.1)(redis@6.4.0)
+@@ -67,0 +71,3 @@ importers:
++      effect:
++        specifier: 4.2.1
++        version: 4.2.1
+@@ -119,0 +126,13 @@ packages:
++  '@effect/platform-node-shared@4.2.1':
++    resolution: {integrity: sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ==}
++    engines: {node: '>=22.19.0'}
++    peerDependencies:
++      effect: ^4.2.1
++
++  '@effect/platform-node@4.2.1':
++    resolution: {integrity: sha512-CnhbuIoM8oxEzgsRznv7cCyaQtN8XBMoDuUtd7z/V759GlJOBZccu6L84Su5LQb+i1ywoZQ+K2laF8ZX9v7rHQ==}
++    engines: {node: '>=22.19.0'}
++    peerDependencies:
++      effect: ^4.2.1
++      redis: '>=5.1.0 <7.0.0'
++
+@@ -545,0 +565,36 @@ packages:
++  '@redis/bloom@6.4.0':
++    resolution: {integrity: sha512-haBv1OKeJoKxoAxwKEHPDKdoZaLIuWAKNr4VFRF2C3Rjjn7Ese5fijEW6295rMBIyddZfuIOcvH1aZ/yKzy8vQ==}
++    engines: {node: '>= 20.0.0'}
++    peerDependencies:
++      '@redis/client': ^6.4.0
++
++  '@redis/client@6.4.0':
++    resolution: {integrity: sha512-XEFSX0W1BUVFwtWC41vk5P/U5CqvacBWypFbmYHdF1gJeIYWWmEzsM2R5mPb+65SdODFQk7xuuMPFP6s1t9nhw==}
++    engines: {node: '>= 20.0.0'}
++    peerDependencies:
++      '@node-rs/xxhash': ^1.1.0
++      '@opentelemetry/api': '>=1 <2'
++    peerDependenciesMeta:
++      '@node-rs/xxhash':
++        optional: true
++      '@opentelemetry/api':
++        optional: true
++
++  '@redis/json@6.4.0':
++    resolution: {integrity: sha512-Dtxn3c2u5H5r3MA6kMrFI6iSOo4BIwibwkep94BMBD5ba1Eik1UYIwInX9lZ10RdUT4+BD7ZS9lAoORBvXUEYg==}
++    engines: {node: '>= 20.0.0'}
++    peerDependencies:
++      '@redis/client': ^6.4.0
++
++  '@redis/search@6.4.0':
++    resolution: {integrity: sha512-B4L2OD5BMwbOYewQ9KGJfukLUkRQz1gc91TEOxz76KLeJsLbHB0XXa7sKMNoB3JURPWvhuY0PE04fHQVYZPZKg==}
++    engines: {node: '>= 20.0.0'}
++    peerDependencies:
++      '@redis/client': ^6.4.0
++
++  '@redis/time-series@6.4.0':
++    resolution: {integrity: sha512-5QpeIlX/r0h0//JfJ8h4/Il9i0SGHhnOkdcocOhFDp0pb8VgVCEkxeCkUx8IR3g3rlq+uiPIf4NCueveHS9Vbw==}
++    engines: {node: '>= 20.0.0'}
++    peerDependencies:
++      '@redis/client': ^6.4.0
++
+@@ -708,0 +764,3 @@ packages:
++  '@types/ws@8.18.2':
++    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
++
+@@ -954,0 +1013,4 @@ packages:
++  redis@6.4.0:
++    resolution: {integrity: sha512-8Xk9zRovBNDzIO3xRi036QFgijIZKeIPjQJ5VhgxV8nxkxDP5GlE5se71G1I4TnUTojbCtmfKzXpioxlDhHJvg==}
++    engines: {node: '>= 20.0.0'}
++
+@@ -1037,0 +1100,4 @@ packages:
++  undici@8.14.1:
++    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
++    engines: {node: '>=22.19.0'}
++
+@@ -1128,0 +1195,12 @@ packages:
++  ws@8.23.4:
++    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
++    engines: {node: '>=10.0.0'}
++    peerDependencies:
++      bufferutil: ^4.0.1
++      utf-8-validate: '>=5.0.2'
++    peerDependenciesMeta:
++      bufferutil:
++        optional: true
++      utf-8-validate:
++        optional: true
++
+@@ -1136,0 +1215,19 @@ snapshots:
++  '@effect/platform-node-shared@4.2.1(effect@4.2.1)':
++    dependencies:
++      '@types/ws': 8.18.2
++      effect: 4.2.1
++      ws: 8.23.4
++    transitivePeerDependencies:
++      - bufferutil
++      - utf-8-validate
++
++  '@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0)':
++    dependencies:
++      '@effect/platform-node-shared': 4.2.1(effect@4.2.1)
++      effect: 4.2.1
++      redis: 6.4.0
++      undici: 8.14.1
++    transitivePeerDependencies:
++      - bufferutil
++      - utf-8-validate
++
+@@ -1350,0 +1448,18 @@ snapshots:
++  '@redis/bloom@6.4.0(@redis/client@6.4.0)':
++    dependencies:
++      '@redis/client': 6.4.0
++
++  '@redis/client@6.4.0': {}
++
++  '@redis/json@6.4.0(@redis/client@6.4.0)':
++    dependencies:
++      '@redis/client': 6.4.0
++
++  '@redis/search@6.4.0(@redis/client@6.4.0)':
++    dependencies:
++      '@redis/client': 6.4.0
++
++  '@redis/time-series@6.4.0(@redis/client@6.4.0)':
++    dependencies:
++      '@redis/client': 6.4.0
++
+@@ -1449,0 +1565,4 @@ snapshots:
++  '@types/ws@8.18.2':
++    dependencies:
++      '@types/node': 26.6.12
++
+@@ -1698,0 +1818,11 @@ snapshots:
++  redis@6.4.0:
++    dependencies:
++      '@redis/bloom': 6.4.0(@redis/client@6.4.0)
++      '@redis/client': 6.4.0
++      '@redis/json': 6.4.0(@redis/client@6.4.0)
++      '@redis/search': 6.4.0(@redis/client@6.4.0)
++      '@redis/time-series': 6.4.0(@redis/client@6.4.0)
++    transitivePeerDependencies:
++      - '@node-rs/xxhash'
++      - '@opentelemetry/api'
++
+@@ -1791,0 +1922,2 @@ snapshots:
++  undici@8.14.1: {}
++
+@@ -1827,0 +1960,2 @@ snapshots:
++
++  ws@8.23.4: {}
+diff --git a/tests/unit/p1-sse.test.ts b/tests/unit/p1-sse.test.ts
+new file mode 100644
+index 0000000..2f6cfc4
+--- /dev/null
++++ b/tests/unit/p1-sse.test.ts
+@@ -0,0 +1,547 @@
++// Real loopback probes for the P1.3 turn contract. Each test starts the fixture
++// on an ephemeral port and drives it through the typed HttpApiClient, so the SSE
++// encoding, the cursor replay and the typed errors are exercised over TCP.
++import { Effect, Fiber, Stream } from "effect";
++import { expect, test } from "vitest";
++import { startFixture } from "../../apps/server/src/p1-fixture.ts";
++import { makeP1Client } from "../../apps/web/src/p1/client.ts";
++import { P1 } from "../../packages/domain/src/index.ts";
++
++type Client = ReturnType<typeof makeP1Client>;
++
++const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
++
++async function waitFor<T>(
++  read: () => Promise<T>,
++  predicate: (value: T) => boolean,
++  timeoutMs = 3000,
++): Promise<T> {
++  const deadline = Date.now() + timeoutMs;
++  let last: T | undefined;
++  while (Date.now() < deadline) {
++    last = await read();
++    if (predicate(last)) return last;
++    await delay(10);
++  }
++  throw new Error(`condition not met within ${timeoutMs}ms; last=${JSON.stringify(last)}`);
++}
++
++async function collect<E>(client: Client, stream: Stream.Stream<P1.Event, E>) {
++  return client.runtime.runPromise(stream.pipe(Stream.runCollect));
++}
++
++async function collectUntil<E>(
++  client: Client,
++  stream: Stream.Stream<P1.Event, E>,
++  stop: (events: ReadonlyArray<P1.Event>) => boolean,
++) {
++  const events: P1.Event[] = [];
++  let reached!: () => void;
++  const hit = new Promise<void>((resolve) => {
++    reached = resolve;
++  });
++  const fiber = client.runtime.runFork(
++    stream.pipe(
++      Stream.runForEach((event) =>
++        Effect.sync(() => {
++          events.push(event);
++          if (stop(events)) reached();
++        }),
++      ),
++    ),
++  );
++  const outcome = await Promise.race([
++    hit.then(() => "hit" as const),
++    delay(5000).then(() => "timeout" as const),
++  ]);
++  if (outcome === "timeout")
++    throw new Error(`stream did not reach the stop condition: ${JSON.stringify(events)}`);
++  await client.runtime.runPromise(Fiber.interrupt(fiber));
++  return events;
++}
++
++async function collectWithPause<E>(
++  client: Client,
++  stream: Stream.Stream<P1.Event, E>,
++  pauseMs: number,
++) {
++  const events: P1.Event[] = [];
++  let paused = false;
++  await client.runtime.runPromise(
++    stream.pipe(
++      Stream.runForEach((event) =>
++        Effect.gen(function* () {
++          events.push(event);
++          if (!paused && event.event === "delta") {
++            paused = true;
++            yield* Effect.sleep(`${pauseMs} millis`);
++          }
++        }),
++      ),
++    ),
++  );
++  return events;
++}
++
++const deltas = (events: ReadonlyArray<P1.Event>) =>
++  events.filter((event): event is P1.DeltaEvent => event.event === "delta");
++
++const terminals = (events: ReadonlyArray<P1.Event>) =>
++  events.filter(
++    (event): event is P1.FinishedEvent => event.event === "done" || event.event === "stopped",
++  );
++
++const textOf = (events: ReadonlyArray<P1.Event>) =>
++  deltas(events)
++    .map((event) => event.data.text)
++    .join("");
++
++const lastCursor = (events: ReadonlyArray<P1.Event>) => deltas(events).at(-1)?.data.cursor ?? 0;
++
++function turnIdOf(events: ReadonlyArray<P1.Event>) {
++  const first = events[0];
++  if (!first || first.event !== "started") throw new Error("stream did not begin with started");
++  return first.data.turnId;
++}
++
++function expectContiguous(events: ReadonlyArray<P1.Event>, from: number) {
++  let cursor = from;
++  for (const event of deltas(events)) {
++    expect(event.data.cursor).toBe(cursor + event.data.text.length);
++    cursor = event.data.cursor;
++  }
++  return cursor;
++}
++
++const expectedAnswer = (question: string) =>
++  `Message received. 你好，世界 🌍 café naïve résumé You wrote: ${question}`;
++
++test(
++  "three reconnects during one scripted generation preserve the exact ordered answer",
++  { timeout: 20_000 },
++  async () => {
++    const fixture = await startFixture({ delayMs: 250 });
++    const client = makeP1Client(fixture.url);
++    try {
++      const question = "When is the review? 🌍";
++      const expected = expectedAnswer(question);
++
++      // Detach 1: after the first chunk.
++      const first = await collectUntil(
++        client,
++        await client.send(question),
++        (events) => deltas(events).length === 1,
++      );
++      const id = turnIdOf(first);
++      expect(first.map((event) => event.event)).toEqual(["started", "delta"]);
++      const c1 = lastCursor(first);
++      expect(c1).toBe("Message received. ".length);
++      await waitFor(
++        () => client.stats(),
++        (stats) => stats.subscribers === 0,
++      );
++
++      // Reconnect 1: resume at the live boundary. The producer cannot emit again
++      // before this subscribe, so the backlog is empty and the delta is live.
++      const live = await collectUntil(
++        client,
++        await client.resume(id, c1),
++        (events) => deltas(events).length === 1,
++      );
++      expect(turnIdOf(live)).toBe(id);
++      expect(live.map((event) => event.event)).toEqual(["started", "delta"]);
++      expect(live[1]?.data).toEqual({
++        turnId: id,
++        text: "你好，世界 ",
++        cursor: c1 + "你好，世界 ".length,
++      });
++      const c2 = lastCursor(live);
++      const afterLive = await client.stats();
++      expect(afterLive.replayed).toBe(0);
++      expect(afterLive.live).toBeGreaterThanOrEqual(1);
++      await waitFor(
++        () => client.stats(),
++        (stats) => stats.subscribers === 0,
++      );
++
++      // Reconnect 2: let a chunk arrive while detached, then resume into a replay
++      // followed by live deltas on the same subscription.
++      await delay(300);
++      const replay = await collectUntil(
++        client,
++        await client.resume(id, c2),
++        (events) => deltas(events).length === 2,
++      );
++      expect(turnIdOf(replay)).toBe(id);
++      const [replayed, continued] = deltas(replay);
++      expect(replayed?.data.text).toBe("🌍 café ");
++      expect(replayed?.data.cursor).toBeGreaterThan(c2);
++      expect(continued?.data.cursor).toBe(replayed!.data.cursor + continued!.data.text.length);
++      const afterReplay = await client.stats();
++      expect(afterReplay.replayed).toBeGreaterThan(afterLive.replayed);
++      expect(afterReplay.live).toBeGreaterThan(afterLive.live);
++      await waitFor(
++        () => client.stats(),
++        (stats) => stats.subscribers === 0,
++      );
++
++      // Reconnect 3: reattach from a stale cursor and read to the terminal event.
++      const final = await collect(client, await client.resume(id, 0));
++      expect(final[0]?.event).toBe("started");
++      expect(expectContiguous(final, 0)).toBe(expected.length);
++      expect(textOf(final)).toBe(expected);
++      expect(terminals(final)).toHaveLength(1);
++      const terminal = terminals(final)[0]!;
++      expect(terminal.event).toBe("done");
++      expect(terminal.data.answer).toBe(expected);
++
++      const stats = await waitFor(
++        () => client.stats(),
++        (value) => value.subscribers === 0,
++      );
++      expect(stats.providerCalls).toBe(1);
++      expect(stats.completed).toBe(1);
++      expect(stats.stopped).toBe(0);
++      expect(stats.saved).toBe(1);
++      expect(stats.subscriptions).toBe(4);
++      expect(terminals([...first, ...live, ...replay, ...final])).toHaveLength(1);
++
++      expect((await client.history()).turns).toEqual([
++        { id, question, answer: expected, status: "done", cursor: expected.length },
++      ]);
++    } finally {
++      await client.dispose();
++      await fixture.close();
++    }
++  },
++);
++
++test(
++  "a second subscriber receives the same ordered answer from one provider start",
++  { timeout: 15_000 },
++  async () => {
++    const fixture = await startFixture({ delayMs: 200 });
++    const client = makeP1Client(fixture.url);
++    try {
++      const question = "Who is coming?";
++      const expected = expectedAnswer(question);
++      const sent = await client.send(question);
++      const streaming = await waitFor(
++        () => client.history(),
++        (history) => history.turns.length === 1 && history.turns[0]!.status === "streaming",
++      );
++      const id = streaming.turns[0]!.id;
++      const second = await client.resume(id, 0);
++      await waitFor(
++        () => client.stats(),
++        (stats) => stats.subscribers === 2,
++      );
++
++      const [a, b] = await Promise.all([collect(client, sent), collect(client, second)]);
++      for (const events of [a, b]) {
++        expect(turnIdOf(events)).toBe(id);
++        expect(textOf(events)).toBe(expected);
++        expect(terminals(events)).toHaveLength(1);
++        expect(terminals(events)[0]!.event).toBe("done");
++        expect(expectContiguous(events, 0)).toBe(expected.length);
++      }
++
++      const stats = await waitFor(
++        () => client.stats(),
++        (value) => value.subscribers === 0,
++      );
++      expect(stats.providerCalls).toBe(1);
++      expect(stats.completed).toBe(1);
++      expect(stats.saved).toBe(1);
++      expect(stats.subscriptions).toBe(2);
++    } finally {
++      await client.dispose();
++      await fixture.close();
++    }
++  },
++);
++
++test(
++  "a slow reader drops bounded live events and recovers exactly from its last cursor",
++  { timeout: 20_000 },
++  async () => {
++    const chunk = "x".repeat(64 * 1024);
++    const chunks = Array.from({ length: 128 }, () => chunk);
++    const expected = chunks.join("");
++    const fixture = await startFixture({ delayMs: 2, queueCapacity: 2, chunks: () => chunks });
++    const client = makeP1Client(fixture.url);
++    try {
++      const sent = await client.send("slow?");
++      const streaming = await waitFor(
++        () => client.history(),
++        (history) => history.turns.length === 1,
++      );
++      const id = streaming.turns[0]!.id;
++
++      // The consumer stops pulling for 600 ms. Undici and the socket buffers
++      // absorb part of the answer, then the server's bounded queue overflows.
++      const observed = await collectWithPause(client, sent, 600);
++      let cursor = 0;
++      let prefix = "";
++      let firstGap: number | undefined;
++      for (const event of deltas(observed)) {
++        if (event.data.cursor !== cursor + event.data.text.length) {
++          firstGap = cursor;
++          break;
++        }
++        cursor = event.data.cursor;
++        prefix += event.data.text;
++      }
++      expect(firstGap).toBeGreaterThan(0);
++      expect(prefix).toBe(expected.slice(0, firstGap));
++      expect(terminals(observed)).toHaveLength(1);
++      expect(terminals(observed)[0]!.event).toBe("done");
++      expect(terminals(observed)[0]!.data.answer).toBe(expected);
++
++      const stats = await waitFor(
++        () => client.stats(),
++        (value) => value.subscribers === 0,
++      );
++      expect(stats.dropped).toBeGreaterThan(0);
++      expect(stats.maxQueueDepth).toBe(2);
++      expect(stats.queueCapacity).toBe(2);
++      expect(stats.providerCalls).toBe(1);
++      expect(stats.completed).toBe(1);
++
++      const rest = await collect(client, await client.resume(id, firstGap!));
++      expect(textOf(rest)).toBe(expected.slice(firstGap));
++      expect(lastCursor(rest)).toBe(expected.length);
++      expect(terminals(rest)).toHaveLength(1);
++      expect(prefix + textOf(rest)).toBe(expected);
++    } finally {
++      await client.dispose();
++      await fixture.close();
++    }
++  },
++);
++
++test(
++  "unknown turns and invalid cursors fail typed instead of returning an empty stream",
++  { timeout: 15_000 },
++  async () => {
++    const fixture = await startFixture({ delayMs: 20 });
++    const client = makeP1Client(fixture.url);
++    try {
++      const sent = await client.send("typed?");
++      const streaming = await waitFor(
++        () => client.history(),
++        (history) => history.turns.length === 1,
++      );
++      const id = streaming.turns[0]!.id;
++      const full = await collect(client, sent);
++      const answer = textOf(full);
++      const emoji = answer.indexOf("🌍");
++      expect(emoji).toBeGreaterThan(0);
++
++      const failure = async (cursor: number) =>
++        client.resume(id, cursor).then(
++          () => {
++            throw new Error(`cursor ${cursor} was accepted`);
++          },
++          (error: { _tag?: string; reason?: string; turnId?: string; answerLength?: number }) =>
++            error,
++        );
++
++      expect(await failure(-1)).toMatchObject({
++        _tag: "P1CursorOutOfRange",
++        reason: "negative",
++        turnId: id,
++      });
++      expect(await failure(1.5)).toMatchObject({
++        _tag: "P1CursorOutOfRange",
++        reason: "not-integer",
++      });
++      expect(await failure(answer.length + 1)).toMatchObject({
++        _tag: "P1CursorOutOfRange",
++        reason: "future",
++        answerLength: answer.length,
++      });
++      expect(await failure(emoji + 1)).toMatchObject({
++        _tag: "P1CursorOutOfRange",
++        reason: "splits-character",
++      });
++
++      const unknown = await client.resume("missing-turn", 0).then(
++        () => {
++          throw new Error("unknown turn was accepted");
++        },
++        (error: { _tag?: string; turnId?: string }) => error,
++      );
++      expect(unknown).toMatchObject({ _tag: "P1TurnNotFound", turnId: "missing-turn" });
++
++      const unknownStop = await client.stop("missing-turn").then(
++        () => {
++          throw new Error("unknown stop was accepted");
++        },
++        (error: { _tag?: string; turnId?: string }) => error,
++      );
++      expect(unknownStop).toMatchObject({ _tag: "P1TurnNotFound", turnId: "missing-turn" });
++
++      // A finished turn still replays its answer and exactly one terminal event.
++      const replay = await collect(client, await client.resume(id, 0));
++      expect(textOf(replay)).toBe(answer);
++      expect(terminals(replay)).toHaveLength(1);
++      expect(terminals(replay)[0]!.event).toBe("done");
++      const stats = await client.stats();
++      expect(stats.providerCalls).toBe(1);
++      expect(stats.subscriptions).toBe(2);
++    } finally {
++      await client.dispose();
++      await fixture.close();
++    }
++  },
++);
++
++test(
++  "detaching keeps generation running while Stop ends one turn and keeps its partial answer",
++  { timeout: 20_000 },
++  async () => {
++    const fixture = await startFixture({ delayMs: 150 });
++    const client = makeP1Client(fixture.url);
++    try {
++      // Detaching is not Stop: the producer finishes and the turn is saved.
++      const detached = await collectUntil(
++        client,
++        await client.send("detach?"),
++        (events) => deltas(events).length === 1,
++      );
++      const detachedId = turnIdOf(detached);
++      await waitFor(
++        () => client.stats(),
++        (stats) => stats.subscribers === 0,
++      );
++      const completed = await waitFor(
++        () => client.history(),
++        (history) => history.turns.some((turn) => turn.id === detachedId && turn.status === "done"),
++        5000,
++      );
++      expect(completed.turns.find((turn) => turn.id === detachedId)?.answer).toBe(
++        expectedAnswer("detach?"),
++      );
++      expect((await client.stats()).stopped).toBe(0);
++
++      // Stop interrupts one turn; its partial answer stays readable.
++      const events: P1.Event[] = [];
++      const sent = await client.send("stop?");
++      const streaming = await waitFor(
++        () => client.history(),
++        (history) =>
++          history.turns.find((turn) => turn.question === "stop?" && turn.status === "streaming") !==
++          undefined,
++      );
++      const stopId = streaming.turns.find(
++        (turn) => turn.question === "stop?" && turn.status === "streaming",
++      )!.id;
++      const fiber = client.runtime.runFork(
++        sent.pipe(
++          Stream.runForEach((event) =>
++            Effect.sync(() => {
++              events.push(event);
++            }),
++          ),
++        ),
++      );
++      await waitFor(
++        async () => events.length,
++        (length) => length >= 2,
++      );
++      expect(await client.stop(stopId)).toEqual({ stopped: true });
++      await client.runtime.runPromise(Fiber.await(fiber));
++      expect(terminals(events)).toHaveLength(1);
++      const terminal = terminals(events)[0]!;
++      expect(terminal.event).toBe("stopped");
++      expect(terminal.data.answer).toBe("Message received. ");
++      expect(await client.stop(stopId)).toEqual({ stopped: false });
++
++      const replay = await collect(client, await client.resume(stopId, 0));
++      expect(textOf(replay)).toBe(terminal.data.answer);
++      expect(terminals(replay)).toHaveLength(1);
++      expect(terminals(replay)[0]!.event).toBe("stopped");
++
++      const stats = await waitFor(
++        () => client.stats(),
++        (value) => value.subscribers === 0,
++      );
++      expect(stats.providerCalls).toBe(2);
++      expect(stats.completed).toBe(1);
++      expect(stats.stopped).toBe(1);
++      expect(stats.saved).toBe(2);
++    } finally {
++      await client.dispose();
++      await fixture.close();
++    }
++  },
++);
++
++test(
++  "sending identical text twice deliberately creates two turns and two provider starts",
++  { timeout: 15_000 },
++  async () => {
++    const fixture = await startFixture({ delayMs: 100 });
++    const client = makeP1Client(fixture.url);
++    try {
++      const question = "Same text 🌍";
++      const expected = expectedAnswer(question);
++      const first = await client.send(question);
++      const second = await client.send(question);
++      const [a, b] = await Promise.all([collect(client, first), collect(client, second)]);
++      expect(turnIdOf(a)).not.toBe(turnIdOf(b));
++      for (const events of [a, b]) {
++        expect(textOf(events)).toBe(expected);
++        expect(terminals(events)).toHaveLength(1);
++        expect(terminals(events)[0]!.event).toBe("done");
++      }
++      const stats = await client.stats();
++      expect(stats.providerCalls).toBe(2);
++      expect(stats.completed).toBe(2);
++      expect(stats.saved).toBe(2);
++      const history = await client.history();
++      expect(history.turns.map((turn) => turn.question)).toEqual([question, question]);
++      expect(history.turns.map((turn) => turn.status)).toEqual(["done", "done"]);
++    } finally {
++      await client.dispose();
++      await fixture.close();
++    }
++  },
++);
++
++test(
++  "a process restart loses turns and a stale id fails typed instead of replaying nothing",
++  { timeout: 15_000 },
++  async () => {
++    const first = await startFixture({ delayMs: 200 });
++    const client = makeP1Client(first.url);
++    const sent = await client.send("restart?");
++    const streaming = await waitFor(
++      () => client.history(),
++      (history) => history.turns.length === 1,
++    );
++    const id = streaming.turns[0]!.id;
++    await collectUntil(client, sent, (events) => deltas(events).length === 1);
++    await client.dispose();
++    await first.close();
++    await delay(50);
++
++    const second = await startFixture({ port: first.port });
++    const restarted = makeP1Client(second.url);
++    try {
++      const stale = await restarted.resume(id, 0).then(
++        () => {
++          throw new Error("stale turn was accepted");
++        },
++        (error: { _tag?: string; turnId?: string }) => error,
++      );
++      expect(stale).toMatchObject({ _tag: "P1TurnNotFound", turnId: id });
++      expect((await restarted.history()).turns).toEqual([]);
++      expect((await restarted.stats()).providerCalls).toBe(0);
++    } finally {
++      await restarted.dispose();
++      await second.close();
++    }
++  },
++);
