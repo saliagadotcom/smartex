@@ -1,0 +1,1241 @@
+diff --git a/apps/server/src/index.ts b/apps/server/src/index.ts
+index 9cbec9e..b2ce67c 100644
+--- a/apps/server/src/index.ts
++++ b/apps/server/src/index.ts
+@@ -3 +3,13 @@ import { once } from "node:events";
+-import { Effect, Layer, ManagedRuntime, Stream } from "effect";
++import { randomUUID } from "node:crypto";
++import {
++  Cause,
++  Clock,
++  Effect,
++  Exit,
++  Fiber,
++  Layer,
++  ManagedRuntime,
++  Option,
++  References,
++  Stream,
++} from "effect";
+@@ -6,0 +19,7 @@ import { question } from "@smartex/domain";
++import {
++  createTelemetry,
++  type EventFields,
++  type Reason,
++  type Stage,
++  type Telemetry,
++} from "./observability.ts";
+@@ -8 +27,17 @@ import { question } from "@smartex/domain";
+-export async function start(dbPort: number, port: number, key?: string) {
++export type StartOptions = {
++  readonly key?: string | undefined;
++  readonly replies?: Layer.Layer<Replies> | undefined;
++  readonly telemetry?: Telemetry | undefined;
++};
++
++const isTimeout = (cause: Cause.Cause<unknown>): boolean => {
++  const error = Cause.findErrorOption(cause);
++  if (Option.isNone(error)) return false;
++  const value = error.value;
++  return (
++    typeof value === "object" && value !== null && "_tag" in value && value._tag === "TimeoutError"
++  );
++};
++
++export async function start(dbPort: number, port: number, options: StartOptions = {}) {
++  const telemetry = options.telemetry ?? createTelemetry();
+@@ -10 +45,5 @@ export async function start(dbPort: number, port: number, key?: string) {
+-    Layer.merge(database(dbPort), key ? fireworks(key) : scripted),
++    Layer.mergeAll(
++      database(dbPort),
++      options.replies ?? (options.key ? fireworks(options.key) : scripted),
++      telemetry.layer,
++    ),
+@@ -12,0 +52,2 @@ export async function start(dbPort: number, port: number, key?: string) {
++  const runs = new Map<string, Fiber.Fiber<void, unknown>>();
++  const stopping = new Set<string>();
+@@ -20 +61 @@ export async function start(dbPort: number, port: number, key?: string) {
+-          .end(JSON.stringify({ turns, live: !!key }));
++          .end(JSON.stringify({ turns, live: !!options.key }));
+@@ -36,0 +78,3 @@ export async function start(dbPort: number, port: number, key?: string) {
++
++      const runId = randomUUID();
++      const startedAt = Date.now();
+@@ -37,0 +82,25 @@ export async function start(dbPort: number, port: number, key?: string) {
++      let deltaCount = 0;
++      let clientDisconnected = false;
++      let serverClosed = false;
++      let terminalReason: Reason = "none";
++
++      res.setHeader("x-smartex-run-id", runId);
++      res.on("error", () => {
++        clientDisconnected = true;
++      });
++      res.on("close", () => {
++        if (res.writableFinished || serverClosed) return;
++        clientDisconnected = true;
++        void runtime
++          .runPromise(
++            telemetry.emit({
++              runId,
++              stage: "http.response",
++              reason: "client_disconnect",
++              outcome: "closed",
++              deltaCount,
++              elapsedMs: Date.now() - startedAt,
++            }),
++          )
++          .catch(() => {});
++      });
+@@ -39 +108,27 @@ export async function start(dbPort: number, port: number, key?: string) {
+-      await runtime.runPromise(
++
++      const emit = (fields: Omit<EventFields, "runId">) => telemetry.emit({ runId, ...fields });
++
++      const outcomeOf = (
++        exit: Exit.Exit<unknown, unknown>,
++      ): "ok" | "failed" | "interrupted" | "stopped" =>
++        Exit.isSuccess(exit)
++          ? "ok"
++          : Cause.hasInterruptsOnly(exit.cause)
++            ? stopping.has(runId)
++              ? "stopped"
++              : "interrupted"
++            : "failed";
++
++      const reasonOf = (stage: Stage, exit: Exit.Exit<unknown, unknown>): Reason => {
++        if (Exit.isSuccess(exit)) return "none";
++        if (Cause.hasInterruptsOnly(exit.cause))
++          return stopping.has(runId) ? "explicit_stop" : "interrupted";
++        if (stage === "conversation.send")
++          return terminalReason === "none" ? "unknown" : terminalReason;
++        if (stage === "provider.stream")
++          return isTimeout(exit.cause) ? "timeout" : "provider_stream_failed";
++        if (stage === "database.save") return "sql_write_failed";
++        return "unknown";
++      };
++
++      const stage = <A, E, R>(name: Stage, effect: Effect.Effect<A, E, R>) =>
+@@ -41,2 +136,57 @@ export async function start(dbPort: number, port: number, key?: string) {
+-          const replies = yield* Replies;
+-          yield* replies.stream(text).pipe(
++          const started = yield* Clock.currentTimeMillis;
++          yield* emit({
++            stage: name,
++            reason: "none",
++            outcome: "started",
++            deltaCount,
++            elapsedMs: 0,
++          });
++          return yield* effect.pipe(
++            Effect.onExit((exit) =>
++              Effect.gen(function* () {
++                const ended = yield* Clock.currentTimeMillis;
++                const outcome = outcomeOf(exit);
++                const reason = reasonOf(name, exit);
++                if (outcome !== "ok") terminalReason = reason;
++                yield* emit({
++                  stage: name,
++                  reason,
++                  outcome,
++                  deltaCount,
++                  elapsedMs: ended - started,
++                });
++                const span = yield* Effect.currentSpan.pipe(Effect.option);
++                if (Option.isSome(span)) {
++                  const elapsedMs = ended - started;
++                  yield* Effect.annotateCurrentSpan({
++                    "smartex.stage": name,
++                    "smartex.outcome": outcome,
++                    "smartex.reason": reason,
++                    "smartex.delta_count": deltaCount,
++                    "smartex.elapsed_ms": elapsedMs,
++                  });
++                  const at = yield* Clock.currentTimeNanos;
++                  yield* Effect.sync(() =>
++                    span.value.event("smartex.terminal", at, {
++                      "smartex.outcome": outcome,
++                      "smartex.reason": reason,
++                      "smartex.delta_count": deltaCount,
++                      "smartex.elapsed_ms": elapsedMs,
++                    }),
++                  );
++                }
++              }),
++            ),
++          );
++        }).pipe(
++          Effect.withSpan(name, {
++            attributes: { "smartex.run_id": runId, "smartex.stage": name },
++          }),
++          Effect.annotateLogs({ runId }),
++        );
++
++      const conversation = Effect.gen(function* () {
++        const replies = yield* Replies;
++        yield* stage(
++          "provider.stream",
++          replies.stream(text).pipe(
+@@ -44,0 +195 @@ export async function start(dbPort: number, port: number, key?: string) {
++                deltaCount += 1;
+@@ -46 +197,6 @@ export async function start(dbPort: number, port: number, key?: string) {
+-                res.write(delta);
++                if (!clientDisconnected && !res.destroyed && !res.writableEnded)
++                  try {
++                    res.write(delta);
++                  } catch {
++                    clientDisconnected = true;
++                  }
+@@ -50,4 +206,15 @@ export async function start(dbPort: number, port: number, key?: string) {
+-          );
+-          if (!answer.trim()) return yield* Effect.fail("Empty reply");
+-          yield* save({ question: text, answer });
+-        }).pipe(Effect.withSpan("conversation.send")),
++          ),
++        );
++        if (!answer.trim()) {
++          terminalReason = "empty_reply";
++          return yield* Effect.fail("Empty reply");
++        }
++        yield* stage("database.save", save({ question: text, answer }));
++      });
++
++      const fiber = runtime.runFork(
++        stage("conversation.send", conversation).pipe(
++          Effect.provideService(References.TracerSpanAnnotations, {
++            "smartex.run_id": runId,
++          }),
++        ),
+@@ -55 +222,14 @@ export async function start(dbPort: number, port: number, key?: string) {
+-      res.end();
++      runs.set(runId, fiber);
++      try {
++        await runtime.runPromise(Fiber.join(fiber));
++        if (!res.writableEnded) res.end();
++      } catch {
++        if (!stopping.has(runId)) console.error("Conversation request failed", req.method);
++        if (res.headersSent) {
++          serverClosed = true;
++          res.destroy();
++        } else res.writeHead(503).end();
++      } finally {
++        runs.delete(runId);
++        stopping.delete(runId);
++      }
+@@ -67,0 +248,8 @@ export async function start(dbPort: number, port: number, key?: string) {
++    telemetry,
++    async stop(runId: string) {
++      const fiber = runs.get(runId);
++      if (!fiber) return false;
++      stopping.add(runId);
++      await runtime.runPromise(Fiber.interrupt(fiber));
++      return true;
++    },
+diff --git a/apps/server/src/observability.ts b/apps/server/src/observability.ts
+new file mode 100644
+index 0000000..df539f1
+--- /dev/null
++++ b/apps/server/src/observability.ts
+@@ -0,0 +1,241 @@
++import { appendFileSync, mkdirSync } from "node:fs";
++import { dirname } from "node:path";
++import { Cause, Effect, Exit, Layer, Logger, Option, References, Tracer } from "effect";
++
++export type Stage = "conversation.send" | "provider.stream" | "database.save" | "http.response";
++
++export type Outcome = "started" | "ok" | "failed" | "interrupted" | "stopped" | "closed";
++
++export type Reason =
++  | "none"
++  | "client_disconnect"
++  | "provider_stream_failed"
++  | "sql_write_failed"
++  | "empty_reply"
++  | "timeout"
++  | "explicit_stop"
++  | "interrupted"
++  | "unknown";
++
++export type EventFields = {
++  readonly runId: string;
++  readonly stage: Stage;
++  readonly reason: Reason;
++  readonly outcome: Outcome;
++  readonly deltaCount: number;
++  readonly elapsedMs: number;
++};
++
++export type TurnEvent = EventFields & {
++  readonly ts: string;
++  readonly level: string;
++};
++
++type Scalar = string | number | boolean;
++
++export type CapturedSpan = {
++  readonly name: string;
++  readonly traceId: string;
++  readonly spanId: string;
++  readonly parentSpanId: string | null;
++  readonly startMs: number;
++  readonly endMs: number | null;
++  readonly durationMs: number | null;
++  readonly outcome: "ok" | "error" | "interrupted" | "unfinished";
++  readonly attributes: Readonly<Record<string, Scalar>>;
++  readonly events: ReadonlyArray<{
++    readonly name: string;
++    readonly atMs: number;
++    readonly attributes: Readonly<Record<string, Scalar>>;
++  }>;
++};
++
++export interface Telemetry {
++  readonly enabled: boolean;
++  readonly layer: Layer.Layer<never>;
++  readonly emit: (fields: EventFields) => Effect.Effect<void>;
++  readonly spans: () => ReadonlyArray<CapturedSpan>;
++  readonly clear: () => void;
++}
++
++const stages: ReadonlyArray<Stage> = [
++  "conversation.send",
++  "provider.stream",
++  "database.save",
++  "http.response",
++];
++const outcomes: ReadonlyArray<Outcome> = [
++  "started",
++  "ok",
++  "failed",
++  "interrupted",
++  "stopped",
++  "closed",
++];
++const reasons: ReadonlyArray<Reason> = [
++  "none",
++  "client_disconnect",
++  "provider_stream_failed",
++  "sql_write_failed",
++  "empty_reply",
++  "timeout",
++  "explicit_stop",
++  "interrupted",
++  "unknown",
++];
++const spanAttributes = [
++  "smartex.run_id",
++  "smartex.stage",
++  "smartex.outcome",
++  "smartex.reason",
++  "smartex.delta_count",
++  "smartex.elapsed_ms",
++] as const;
++const spanEvents = ["smartex.terminal"] as const;
++
++const isStage = (value: unknown): value is Stage =>
++  typeof value === "string" && stages.includes(value as Stage);
++const isOutcome = (value: unknown): value is Outcome =>
++  typeof value === "string" && outcomes.includes(value as Outcome);
++const isReason = (value: unknown): value is Reason =>
++  typeof value === "string" && reasons.includes(value as Reason);
++const isNumber = (value: unknown): value is number =>
++  typeof value === "number" && Number.isFinite(value);
++const isScalar = (value: unknown): value is Scalar =>
++  typeof value === "string" || typeof value === "number" || typeof value === "boolean";
++
++const pickAttributes = (
++  source: ReadonlyMap<string, unknown> | Readonly<Record<string, unknown>>,
++): Record<string, Scalar> => {
++  const result: Record<string, Scalar> = {};
++  for (const key of spanAttributes) {
++    const value =
++      source instanceof Map ? source.get(key) : (source as Readonly<Record<string, unknown>>)[key];
++    if (isScalar(value)) result[key] = value;
++  }
++  return result;
++};
++
++const nanosToMs = (nanos: bigint): number => Number(nanos / 1_000_000n);
++
++const exitOutcome = (exit: Exit.Exit<unknown, unknown>): "ok" | "error" | "interrupted" =>
++  Exit.isSuccess(exit) ? "ok" : Cause.hasInterruptsOnly(exit.cause) ? "interrupted" : "error";
++
++const loggerFor = (logPath: string | undefined): Logger.Logger<unknown, void> =>
++  Logger.make((options) => {
++    const annotations = options.fiber.getRef(References.CurrentLogAnnotations);
++    const runId = annotations.runId;
++    const stage = annotations.stage;
++    const reason = annotations.reason;
++    const outcome = annotations.outcome;
++    const deltaCount = annotations.deltaCount;
++    const elapsedMs = annotations.elapsedMs;
++    if (
++      typeof runId !== "string" ||
++      !isStage(stage) ||
++      !isReason(reason) ||
++      !isOutcome(outcome) ||
++      !isNumber(deltaCount) ||
++      !isNumber(elapsedMs)
++    )
++      return;
++    const event: TurnEvent = {
++      ts: options.date.toISOString(),
++      level: options.logLevel.toUpperCase(),
++      runId,
++      stage,
++      reason,
++      outcome,
++      deltaCount,
++      elapsedMs,
++    };
++    const line = JSON.stringify(event);
++    if (logPath) appendFileSync(logPath, `${line}\n`);
++    else console.log(line);
++  });
++
++const captureFor = (maxSpans: number) => {
++  const spans: Array<CapturedSpan> = [];
++  const tracer = Tracer.make({
++    span(options) {
++      return new CaptureSpan(options, (span) => {
++        const status = span.status;
++        const startMs = nanosToMs(status.startTime);
++        const endMs = status._tag === "Ended" ? nanosToMs(status.endTime) : null;
++        spans.push({
++          name: span.name,
++          traceId: span.traceId,
++          spanId: span.spanId,
++          parentSpanId: Option.getOrUndefined(span.parent)?.spanId ?? null,
++          startMs,
++          endMs,
++          durationMs: endMs === null ? null : endMs - startMs,
++          outcome: status._tag === "Ended" ? exitOutcome(status.exit) : "unfinished",
++          attributes: pickAttributes(span.attributes),
++          events: span.events
++            .filter(([name]) => spanEvents.includes(name as (typeof spanEvents)[number]))
++            .map(([name, at, attributes]) => ({
++              name,
++              atMs: nanosToMs(at),
++              attributes: pickAttributes(attributes),
++            })),
++        });
++        if (spans.length > maxSpans) spans.shift();
++      });
++    },
++  });
++  return {
++    tracer,
++    spans: () => spans,
++    clear: () => spans.splice(0, spans.length),
++  };
++};
++
++class CaptureSpan extends Tracer.NativeSpan {
++  readonly record: (span: CaptureSpan) => void;
++
++  constructor(
++    options: ConstructorParameters<typeof Tracer.NativeSpan>[0],
++    record: (span: CaptureSpan) => void,
++  ) {
++    super(options);
++    this.record = record;
++  }
++
++  override end(endTime: bigint, exit: Exit.Exit<unknown, unknown>): void {
++    if (this.status._tag === "Ended") return;
++    super.end(endTime, exit);
++    this.record(this);
++  }
++}
++
++export function createTelemetry(
++  options: {
++    readonly logPath?: string | undefined;
++    readonly captureSpans?: boolean | undefined;
++    readonly maxSpans?: number | undefined;
++    readonly enabled?: boolean | undefined;
++  } = {},
++): Telemetry {
++  const enabled = options.enabled ?? true;
++  if (!enabled)
++    return {
++      enabled: false,
++      layer: Layer.empty,
++      emit: () => Effect.void,
++      spans: () => [],
++      clear: () => {},
++    };
++  if (options.logPath) mkdirSync(dirname(options.logPath), { recursive: true });
++  const capture = options.captureSpans ? captureFor(options.maxSpans ?? 500) : undefined;
++  return {
++    enabled: true,
++    layer: Layer.mergeAll(
++      Logger.layer([loggerFor(options.logPath)]),
++      capture ? Layer.succeed(Tracer.Tracer, capture.tracer) : Layer.empty,
++    ),
++    emit: (fields) => Effect.logInfo("smartex.turn").pipe(Effect.annotateLogs(fields)),
++    spans: () => capture?.spans() ?? [],
++    clear: () => capture?.clear(),
++  };
++}
+diff --git a/justfile b/justfile
+index c7f8009..4013a05 100644
+--- a/justfile
++++ b/justfile
+@@ -76,0 +77,3 @@ integration:
++research:
++    node scripts/run.ts research
++
+diff --git a/scripts/run.ts b/scripts/run.ts
+index caafca5..04f46ff 100644
+--- a/scripts/run.ts
++++ b/scripts/run.ts
+@@ -7,0 +8 @@ import { start } from "../apps/server/src/index.ts";
++import { createTelemetry } from "../apps/server/src/observability.ts";
+@@ -17 +18 @@ if (live && !key)
+-const test = live || mode === "e2e" || mode === "integration";
++const test = live || mode === "e2e" || mode === "integration" || mode === "research";
+@@ -63,0 +65 @@ try {
++    process.env.SMARTEX_DB_PROJECT = project;
+@@ -69,0 +72 @@ try {
++  else if (mode === "research") await run("vitest", "run", "tests/research/observability.test.ts");
+@@ -73 +76,8 @@ try {
+-    if (mode !== "web") api = await start(Number(process.env.DB_PORT), test ? 0 : 4100, key);
++    if (mode !== "web")
++      api = await start(Number(process.env.DB_PORT), test ? 0 : 4100, {
++        key,
++        telemetry: createTelemetry({
++          logPath: test ? `${output}/telemetry.log` : undefined,
++          captureSpans: false,
++        }),
++      });
+diff --git a/tests/e2e/chat.spec.ts b/tests/e2e/chat.spec.ts
+index 619eb8e..ae0cdff 100644
+--- a/tests/e2e/chat.spec.ts
++++ b/tests/e2e/chat.spec.ts
+@@ -2 +2 @@ import { expect, test } from "@playwright/test";
+-import { appendFileSync } from "node:fs";
++import { appendFileSync, readFileSync } from "node:fs";
+@@ -21,0 +22,3 @@ test(
++    const turnResponse = page.waitForResponse(
++      (response) => response.url().endsWith("/api/turns") && response.request().method() === "POST",
++    );
+@@ -22,0 +26,3 @@ test(
++    const runId = (await turnResponse).headers()["x-smartex-run-id"];
++    expect(runId).toBeTruthy();
++    appendFileSync(`${process.env.RUN_DIR}/browser.log`, `run-id: ${runId} prompt: ${text}\n`);
+@@ -34,0 +41,5 @@ test(
++    const telemetry = readFileSync(`${process.env.RUN_DIR}/telemetry.log`, "utf8");
++    expect(telemetry).toContain(runId);
++    expect(telemetry).not.toContain(text);
++    const browserPayload = readFileSync(`${process.env.RUN_DIR}/browser.log`, "utf8");
++    expect(browserPayload).toContain(text);
+diff --git a/tests/research/observability.test.ts b/tests/research/observability.test.ts
+new file mode 100644
+index 0000000..105b78c
+--- /dev/null
++++ b/tests/research/observability.test.ts
+@@ -0,0 +1,703 @@
++import { spawnSync } from "node:child_process";
++import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
++import { join } from "node:path";
++import { randomUUID } from "node:crypto";
++import { Effect, Layer, Stream } from "effect";
++import { Replies } from "@smartex/ai";
++import { expect, test } from "vitest";
++import { start } from "../../apps/server/src/index.ts";
++import {
++  createTelemetry,
++  type Telemetry,
++  type TurnEvent,
++} from "../../apps/server/src/observability.ts";
++
++const dbPort = Number(process.env.DB_PORT);
++const runDir = process.env.RUN_DIR;
++const project = process.env.SMARTEX_DB_PROJECT;
++if (!dbPort || !runDir || !project) throw new Error("Run just research");
++
++const canaries: Array<{ label: string; value: string }> = [];
++const canary = (label: string) => {
++  const value = `P1${label}${randomUUID().replaceAll("-", "")}`;
++  canaries.push({ label, value });
++  return value;
++};
++const readEvents = (path: string): Array<TurnEvent> =>
++  existsSync(path)
++    ? readFileSync(path, "utf8")
++        .split("\n")
++        .filter(Boolean)
++        .map((line) => JSON.parse(line) as TurnEvent)
++    : [];
++
++const terminal = (events: Array<TurnEvent>, runId: string, stage: TurnEvent["stage"]) =>
++  events.find(
++    (event) => event.runId === runId && event.stage === stage && event.outcome !== "started",
++  );
++
++const waitFor = async <T>(label: string, check: () => T | undefined): Promise<T> => {
++  for (let attempt = 0; attempt < 150; attempt++) {
++    const value = check();
++    if (value !== undefined) return value;
++    await new Promise((resolve) => setTimeout(resolve, 20));
++  }
++  throw new Error(`Timed out waiting for ${label}`);
++};
++
++const post = (api: Awaited<ReturnType<typeof start>>, text: string, signal?: AbortSignal) =>
++  fetch(`${api.url}/api/turns`, {
++    method: "POST",
++    headers: { "Content-Type": "application/json" },
++    body: JSON.stringify(text),
++    signal,
++  });
++
++const readerFor = (response: Response) => {
++  if (!response.body) throw new Error("Response has no body");
++  return response.body.pipeThrough(new TextDecoderStream()).getReader();
++};
++
++const readAll = async (reader: ReadableStreamDefaultReader<string>) => {
++  let text = "";
++  while (true) {
++    const { value, done } = await reader.read();
++    if (done) return text;
++    text += value;
++  }
++};
++
++const runIdOf = (response: Response) => {
++  const runId = response.headers.get("x-smartex-run-id");
++  if (!runId) throw new Error("Response has no x-smartex-run-id");
++  return runId;
++};
++
++const spansFor = (telemetry: Telemetry, runId: string) =>
++  telemetry.spans().filter((span) => span.attributes["smartex.run_id"] === runId);
++
++const waitForSpans = (telemetry: Telemetry, runId: string, names: ReadonlyArray<string>) =>
++  waitFor("captured spans", () => {
++    const spans = spansFor(telemetry, runId);
++    return names.every((name) => spans.some((span) => span.name === name)) ? spans : undefined;
++  });
++
++const scan = (text: string, values: ReadonlyArray<string>) =>
++  values.filter((value) => text.includes(value));
++
++const expectNoLeaks = (logPath: string, telemetry: Telemetry, values: ReadonlyArray<string>) => {
++  const text =
++    (existsSync(logPath) ? readFileSync(logPath, "utf8") : "") + JSON.stringify(telemetry.spans());
++  expect(scan(text, values)).toEqual([]);
++};
++
++const dumpSpans = (name: string, telemetry: Telemetry) =>
++  writeFileSync(join(runDir, `p1-${name}-spans.json`), JSON.stringify(telemetry.spans(), null, 2));
++
++const history = async (api: Awaited<ReturnType<typeof start>>) => {
++  const response = await fetch(`${api.url}/api/turns`);
++  return (await response.json()) as {
++    turns: Array<{ question: string; answer: string }>;
++  };
++};
++
++test("the canary scanner detects a leaky serialized span event", () => {
++  const value = canary("LEAK");
++  const leaky = JSON.stringify({
++    name: "smartex.terminal",
++    events: [{ name: "smartex.terminal", attributes: { "ai.prompt": value } }],
++  });
++  expect(scan(leaky, [value])).toEqual([value]);
++  expect(scan('{"stage":"provider.stream"}', [value])).toEqual([]);
++});
++
++test("success ties conversation, provider and SQL to one run ID and survives reload", async () => {
++  const logPath = join(runDir, "p1-success.log");
++  const telemetry = createTelemetry({ logPath, captureSpans: true });
++  const api = await start(dbPort, 0, { telemetry });
++  try {
++    const response = await post(api, "When is the review?");
++    expect(response.status).toBe(200);
++    const runId = runIdOf(response);
++    expect(runId).toMatch(/^[0-9a-f-]{36}$/);
++    const reader = readerFor(response);
++    const first = await reader.read();
++    expect(first.done).toBe(false);
++    expect(first.value).toBe("Message received. ");
++    const rest = await readAll(reader);
++    expect(first.value + rest).toBe("Message received. You wrote: When is the review?");
++    const events = await waitFor("success terminal", () => {
++      const all = readEvents(logPath);
++      return terminal(all, runId, "conversation.send") ? all : undefined;
++    });
++    const mine = events.filter((event) => event.runId === runId);
++    expect(mine.map((event) => `${event.stage}:${event.outcome}`)).toEqual([
++      "conversation.send:started",
++      "provider.stream:started",
++      "provider.stream:ok",
++      "database.save:started",
++      "database.save:ok",
++      "conversation.send:ok",
++    ]);
++    const provider = mine.find(
++      (event) => event.stage === "provider.stream" && event.outcome === "ok",
++    );
++    const database = mine.find(
++      (event) => event.stage === "database.save" && event.outcome === "ok",
++    );
++    const root = mine.find(
++      (event) => event.stage === "conversation.send" && event.outcome === "ok",
++    );
++    expect(provider?.deltaCount).toBe(2);
++    expect(provider?.reason).toBe("none");
++    expect(database?.deltaCount).toBe(2);
++    expect(root?.deltaCount).toBe(2);
++    expect(root?.elapsedMs).toBeGreaterThanOrEqual(provider?.elapsedMs ?? 0);
++    const allowed = new Set([
++      "ts",
++      "level",
++      "runId",
++      "stage",
++      "reason",
++      "outcome",
++      "deltaCount",
++      "elapsedMs",
++    ]);
++    for (const event of events)
++      expect(Object.keys(event).every((key) => allowed.has(key))).toBe(true);
++
++    const spans = await waitForSpans(telemetry, runId, [
++      "conversation.send",
++      "provider.stream",
++      "database.save",
++    ]);
++    const rootSpan = spans.find((span) => span.name === "conversation.send");
++    const providerSpan = spans.find((span) => span.name === "provider.stream");
++    const databaseSpan = spans.find((span) => span.name === "database.save");
++    expect(rootSpan?.outcome).toBe("ok");
++    expect(providerSpan?.outcome).toBe("ok");
++    expect(databaseSpan?.outcome).toBe("ok");
++    expect(providerSpan?.parentSpanId).toBe(rootSpan?.spanId);
++    expect(databaseSpan?.parentSpanId).toBe(rootSpan?.spanId);
++    expect(providerSpan?.traceId).toBe(rootSpan?.traceId);
++    expect(databaseSpan?.traceId).toBe(rootSpan?.traceId);
++    expect(providerSpan?.attributes["smartex.delta_count"]).toBe(2);
++    expect(providerSpan?.events.map((event) => event.name)).toContain("smartex.terminal");
++    expect(JSON.stringify(spans)).not.toContain("When is the review?");
++
++    const stored = await history(api);
++    expect(stored.turns).toContainEqual({
++      question: "When is the review?",
++      answer: "Message received. You wrote: When is the review?",
++    });
++
++    const promptCanary = canary("PROMPT");
++    const textCanary = canary("TEXT");
++    const canaryResponse = await post(api, `When is the review? ${promptCanary} ${textCanary}`);
++    const canaryRun = runIdOf(canaryResponse);
++    const canaryReader = readerFor(canaryResponse);
++    const canaryAnswer = await readAll(canaryReader);
++    expect(canaryAnswer).toContain(promptCanary);
++    expect(canaryAnswer).toContain(textCanary);
++    await waitFor("canary terminal", () =>
++      terminal(readEvents(logPath), canaryRun, "conversation.send"),
++    );
++    expectNoLeaks(logPath, telemetry, [promptCanary, textCanary]);
++    dumpSpans("success", telemetry);
++  } finally {
++    await api.close();
++  }
++});
++
++test("an empty provider reply is a terminal failure without a SQL stage", async () => {
++  const logPath = join(runDir, "p1-empty.log");
++  const replies = Layer.succeed(Replies, { stream: () => Stream.empty });
++  const telemetry = createTelemetry({ logPath, captureSpans: true });
++  const api = await start(dbPort, 0, { replies, telemetry });
++  try {
++    const prompt = canary("PROMPT");
++    const response = await post(api, prompt).catch(() => undefined);
++    const events = await waitFor("empty terminal", () => {
++      const all = readEvents(logPath);
++      return all.find((event) => event.stage === "conversation.send" && event.outcome === "failed")
++        ? all
++        : undefined;
++    });
++    const runId = events.find(
++      (event) => event.stage === "conversation.send" && event.outcome === "failed",
++    )!.runId;
++    if (response?.body) await readAll(readerFor(response)).catch(() => "");
++    const mine = events.filter((event) => event.runId === runId);
++    expect(mine.map((event) => `${event.stage}:${event.outcome}`)).toEqual([
++      "conversation.send:started",
++      "provider.stream:started",
++      "provider.stream:ok",
++      "conversation.send:failed",
++    ]);
++    expect(
++      mine.find((event) => event.stage === "conversation.send" && event.outcome === "failed")
++        ?.reason,
++    ).toBe("empty_reply");
++    expect(mine.some((event) => event.stage === "database.save")).toBe(false);
++    expect((await history(api)).turns.some((turn) => turn.question === prompt)).toBe(false);
++    expectNoLeaks(logPath, telemetry, [prompt]);
++    dumpSpans("empty", telemetry);
++  } finally {
++    await api.close();
++  }
++});
++
++test("a mid-stream provider failure stops at the provider stage", async () => {
++  const logPath = join(runDir, "p1-provider-failure.log");
++  const errorCanary = canary("ERROR");
++  const secretCanary = canary("SECRET");
++  const promptCanary = canary("PROMPT");
++  const replies = Layer.succeed(Replies, {
++    stream: (prompt) =>
++      Stream.fromIterable(["Message received. "]).pipe(
++        Stream.concat(
++          Stream.fromEffect(
++            Effect.sleep("100 millis").pipe(
++              Effect.andThen(
++                Effect.die(new Error(`provider failed ${errorCanary} key=${secretCanary}`)),
++              ),
++              Effect.withSpan("provider.internal", {
++                attributes: { "ai.prompt": prompt, "ai.api_key": secretCanary },
++              }),
++            ),
++          ),
++        ),
++      ),
++  });
++  const telemetry = createTelemetry({ logPath, captureSpans: true });
++  const api = await start(dbPort, 0, { replies, telemetry });
++  try {
++    const response = await post(api, `provider ${promptCanary}`);
++    const runId = runIdOf(response);
++    const reader = readerFor(response);
++    const first = await reader.read();
++    expect(first.value).toBe("Message received. ");
++    const body = `${first.value ?? ""}${await readAll(reader).catch(() => "")}`;
++    expect(body).not.toContain("You wrote:");
++    const events = await waitFor("provider terminal", () => {
++      const all = readEvents(logPath);
++      return terminal(all, runId, "conversation.send") ? all : undefined;
++    });
++    const mine = events.filter((event) => event.runId === runId);
++    expect(mine.map((event) => `${event.stage}:${event.outcome}`)).toEqual([
++      "conversation.send:started",
++      "provider.stream:started",
++      "provider.stream:failed",
++      "conversation.send:failed",
++    ]);
++    const provider = mine.find(
++      (event) => event.stage === "provider.stream" && event.outcome === "failed",
++    );
++    expect(provider?.reason).toBe("provider_stream_failed");
++    expect(provider?.deltaCount).toBe(1);
++    expect(mine.some((event) => event.stage === "database.save")).toBe(false);
++    const spans = await waitForSpans(telemetry, runId, ["conversation.send", "provider.stream"]);
++    expect(spans.find((span) => span.name === "conversation.send")?.outcome).toBe("error");
++    const internal = telemetry.spans().find((span) => span.name === "provider.internal");
++    expect(internal?.attributes).not.toHaveProperty("ai.api_key");
++    expect(internal?.attributes).not.toHaveProperty("ai.prompt");
++    expectNoLeaks(logPath, telemetry, [errorCanary, secretCanary, promptCanary]);
++    dumpSpans("provider-failure", telemetry);
++  } finally {
++    await api.close();
++  }
++});
++
++test("a database write failure is reported at the SQL stage", async () => {
++  const logPath = join(runDir, "p1-database-failure.log");
++  const promptCanary = canary("PROMPT");
++  const textCanary = canary("TEXT");
++  const replies = Layer.succeed(Replies, {
++    stream: () =>
++      Stream.fromIterable(["generated ", textCanary]).pipe(
++        Stream.tap(() => Effect.sleep("50 millis")),
++        Stream.ensuring(Effect.sleep("200 millis")),
++      ),
++  });
++  const telemetry = createTelemetry({ logPath, captureSpans: true });
++  const api = await start(dbPort, 0, { replies, telemetry });
++  const constraint = `p1_no_canary_${randomUUID().replaceAll("-", "")}`;
++  const composeArgs = [
++    "compose",
++    "--env-file",
++    "/dev/null",
++    "-p",
++    project,
++    "-f",
++    "infra/compose.yaml",
++    "exec",
++    "-T",
++    "db",
++    "psql",
++    "-U",
++    "smartex",
++    "-d",
++    "smartex",
++    "-v",
++    "ON_ERROR_STOP=1",
++    "-c",
++  ];
++  const psql = (sql: string) => {
++    const result = spawnSync("docker", [...composeArgs, sql], { encoding: "utf8" });
++    if (result.status !== 0) throw new Error(result.stderr);
++    return result.stdout;
++  };
++  try {
++    psql(
++      `ALTER TABLE turns ADD CONSTRAINT ${constraint} CHECK (answer NOT LIKE '%${textCanary}%')`,
++    );
++    const manual = spawnSync(
++      "docker",
++      [
++        ...composeArgs,
++        `INSERT INTO turns (question, answer) VALUES ('q ${promptCanary}', 'a ${textCanary}')`,
++      ],
++      { encoding: "utf8" },
++    );
++    expect(manual.status).not.toBe(0);
++    expect(manual.stderr).toContain(textCanary);
++
++    const response = await post(api, `database ${promptCanary}`);
++    const runId = runIdOf(response);
++    const body = await readAll(readerFor(response)).catch(() => "");
++    expect(body === "" || body.includes("generated ")).toBe(true);
++    const events = await waitFor("database terminal", () => {
++      const all = readEvents(logPath);
++      return terminal(all, runId, "conversation.send") ? all : undefined;
++    });
++    const mine = events.filter((event) => event.runId === runId);
++    expect(mine.map((event) => `${event.stage}:${event.outcome}`)).toEqual([
++      "conversation.send:started",
++      "provider.stream:started",
++      "provider.stream:ok",
++      "database.save:started",
++      "database.save:failed",
++      "conversation.send:failed",
++    ]);
++    const database = mine.find(
++      (event) => event.stage === "database.save" && event.outcome === "failed",
++    );
++    expect(database?.reason).toBe("sql_write_failed");
++    expect(database?.deltaCount).toBe(2);
++    expect((await history(api)).turns.some((turn) => turn.question.includes(promptCanary))).toBe(
++      false,
++    );
++    expectNoLeaks(logPath, telemetry, [promptCanary, textCanary]);
++    dumpSpans("database-failure", telemetry);
++  } finally {
++    try {
++      psql(`ALTER TABLE turns DROP CONSTRAINT IF EXISTS ${constraint}`);
++    } catch {}
++    await api.close();
++  }
++});
++
++test("a client disconnect is recorded without claiming producer cancellation", async () => {
++  const logPath = join(runDir, "p1-disconnect.log");
++  const promptCanary = canary("PROMPT");
++  const telemetry = createTelemetry({ logPath, captureSpans: true });
++  const api = await start(dbPort, 0, { telemetry });
++  try {
++    const controller = new AbortController();
++    const response = await post(api, `disconnect ${promptCanary}`, controller.signal);
++    const runId = runIdOf(response);
++    const reader = readerFor(response);
++    const first = await reader.read();
++    expect(first.value).toBe("Message received. ");
++    controller.abort();
++    const events = await waitFor("disconnect terminal", () => {
++      const all = readEvents(logPath);
++      return terminal(all, runId, "conversation.send") && terminal(all, runId, "http.response")
++        ? all
++        : undefined;
++    });
++    const mine = events.filter((event) => event.runId === runId);
++    const http = mine.find((event) => event.stage === "http.response");
++    expect(http?.reason).toBe("client_disconnect");
++    expect(http?.outcome).toBe("closed");
++    expect(
++      mine.find((event) => event.stage === "conversation.send" && event.outcome !== "started")
++        ?.outcome,
++    ).toBe("ok");
++    expect(
++      mine.find((event) => event.stage === "provider.stream" && event.outcome !== "started")
++        ?.outcome,
++    ).toBe("ok");
++    expect(
++      mine.find((event) => event.stage === "database.save" && event.outcome !== "started")?.outcome,
++    ).toBe("ok");
++    expect(
++      mine.some((event) => event.outcome === "stopped" || event.outcome === "interrupted"),
++    ).toBe(false);
++    expect((await history(api)).turns.some((turn) => turn.question.includes(promptCanary))).toBe(
++      true,
++    );
++    expectNoLeaks(logPath, telemetry, [promptCanary]);
++    dumpSpans("disconnect", telemetry);
++  } finally {
++    await api.close();
++  }
++});
++
++test("an explicit stop is distinct from a disconnect and a failure", async () => {
++  const logPath = join(runDir, "p1-stop.log");
++  const promptCanary = canary("PROMPT");
++  const telemetry = createTelemetry({ logPath, captureSpans: true });
++  const api = await start(dbPort, 0, { telemetry });
++  try {
++    const response = await post(api, `stop ${promptCanary}`);
++    const runId = runIdOf(response);
++    const reader = readerFor(response);
++    const first = await reader.read();
++    expect(first.value).toBe("Message received. ");
++    expect(await api.stop(runId)).toBe(true);
++    const events = await waitFor("stop terminal", () => {
++      const all = readEvents(logPath);
++      return terminal(all, runId, "conversation.send") ? all : undefined;
++    });
++    const mine = events.filter((event) => event.runId === runId);
++    const provider = mine.find(
++      (event) => event.stage === "provider.stream" && event.outcome !== "started",
++    );
++    expect(provider?.outcome).toBe("stopped");
++    expect(provider?.reason).toBe("explicit_stop");
++    expect(
++      mine.find((event) => event.stage === "conversation.send" && event.outcome !== "started")
++        ?.outcome,
++    ).toBe("stopped");
++    expect(mine.some((event) => event.stage === "database.save")).toBe(false);
++    expect(mine.some((event) => event.stage === "http.response")).toBe(false);
++    expect((await history(api)).turns.some((turn) => turn.question.includes(promptCanary))).toBe(
++      false,
++    );
++    expectNoLeaks(logPath, telemetry, [promptCanary]);
++    dumpSpans("stop", telemetry);
++  } finally {
++    await api.close();
++  }
++});
++
++test("overlapping turns keep separate run IDs, stages and traces", async () => {
++  const logPath = join(runDir, "p1-overlap.log");
++  const firstPrompt = canary("PROMPT");
++  const secondPrompt = canary("PROMPT");
++  const telemetry = createTelemetry({ logPath, captureSpans: true });
++  const api = await start(dbPort, 0, { telemetry });
++  try {
++    const [firstResponse, secondResponse] = await Promise.all([
++      post(api, `first ${firstPrompt}`),
++      post(api, `second ${secondPrompt}`),
++    ]);
++    const firstRun = runIdOf(firstResponse);
++    const secondRun = runIdOf(secondResponse);
++    expect(firstRun).not.toBe(secondRun);
++    const firstReader = readerFor(firstResponse);
++    const secondReader = readerFor(secondResponse);
++    const [firstChunk, secondChunk] = await Promise.all([firstReader.read(), secondReader.read()]);
++    expect(firstChunk.value).toBe("Message received. ");
++    expect(secondChunk.value).toBe("Message received. ");
++    const [firstRest, secondRest] = await Promise.all([
++      readAll(firstReader),
++      readAll(secondReader),
++    ]);
++    expect(`${firstChunk.value}${firstRest}`).toContain(firstPrompt);
++    expect(`${secondChunk.value}${secondRest}`).toContain(secondPrompt);
++    const events = await waitFor("both terminals", () => {
++      const all = readEvents(logPath);
++      return terminal(all, firstRun, "conversation.send") &&
++        terminal(all, secondRun, "conversation.send")
++        ? all
++        : undefined;
++    });
++    for (const runId of [firstRun, secondRun]) {
++      const mine = events.filter((event) => event.runId === runId);
++      expect(
++        mine.find((event) => event.stage === "provider.stream" && event.outcome === "ok")
++          ?.deltaCount,
++      ).toBe(2);
++      expect(
++        mine.find((event) => event.stage === "database.save" && event.outcome === "ok"),
++      ).toBeTruthy();
++      expect(
++        mine.find((event) => event.stage === "conversation.send" && event.outcome === "ok"),
++      ).toBeTruthy();
++    }
++    const spans = await waitFor("both span sets", () => {
++      const all = telemetry.spans();
++      return [firstRun, secondRun].every(
++        (runId) => all.filter((span) => span.attributes["smartex.run_id"] === runId).length >= 3,
++      )
++        ? all
++        : undefined;
++    });
++    const firstSpans = spans.filter((span) => span.attributes["smartex.run_id"] === firstRun);
++    const secondSpans = spans.filter((span) => span.attributes["smartex.run_id"] === secondRun);
++    expect(new Set(firstSpans.map((span) => span.traceId)).size).toBe(1);
++    expect(new Set(secondSpans.map((span) => span.traceId)).size).toBe(1);
++    expect(firstSpans[0]?.traceId).not.toBe(secondSpans[0]?.traceId);
++    const stored = await history(api);
++    expect(stored.turns.some((turn) => turn.question.includes(firstPrompt))).toBe(true);
++    expect(stored.turns.some((turn) => turn.question.includes(secondPrompt))).toBe(true);
++    expectNoLeaks(logPath, telemetry, [firstPrompt, secondPrompt]);
++    dumpSpans("overlap", telemetry);
++  } finally {
++    await api.close();
++  }
++});
++
++test("measure end-to-end telemetry overhead", async () => {
++  const fast = Layer.succeed(Replies, {
++    stream: (prompt: string) => Stream.fromIterable([`ok ${prompt}`]),
++  });
++  const modes = [
++    { name: "disabled", telemetry: () => createTelemetry({ enabled: false }) },
++    {
++      name: "logs",
++      telemetry: () => createTelemetry({ logPath: join(runDir, "p1-overhead-logs.log") }),
++    },
++    {
++      name: "logs+trace",
++      telemetry: () =>
++        createTelemetry({
++          logPath: join(runDir, "p1-overhead-trace.log"),
++          captureSpans: true,
++        }),
++    },
++  ];
++  const rounds = 6;
++  const requests = 50;
++  const results: Record<string, { medianMsPerRequest: number; roundsMs: Array<number> }> = {};
++  const warm = await start(dbPort, 0, {
++    replies: fast,
++    telemetry: createTelemetry({ enabled: false }),
++  });
++  try {
++    for (let i = 0; i < 100; i++) await (await post(warm, `global warmup ${i}`)).text();
++  } finally {
++    await warm.close();
++  }
++  for (const mode of modes) {
++    const telemetry = mode.telemetry();
++    const api = await start(dbPort, 0, { replies: fast, telemetry });
++    const roundTimes: Array<number> = [];
++    try {
++      for (let i = 0; i < 10; i++) await (await post(api, `warm ${mode.name} ${i}`)).text();
++      for (let round = 0; round < rounds; round++) {
++        const started = performance.now();
++        for (let i = 0; i < requests; i++) {
++          const response = await post(api, `bench ${mode.name} ${round} ${i}`);
++          await response.text();
++        }
++        roundTimes.push(performance.now() - started);
++      }
++    } finally {
++      await api.close();
++    }
++    const used = roundTimes.slice(1);
++    const sorted = [...used].sort((a, b) => a - b);
++    results[mode.name] = {
++      medianMsPerRequest: (sorted[Math.floor(sorted.length / 2)] ?? 0) / requests,
++      roundsMs: roundTimes,
++    };
++  }
++  writeFileSync(
++    join(runDir, "p1-overhead.json"),
++    JSON.stringify({ rounds, requests, discardedRounds: 1, results }, null, 2),
++  );
++  for (const result of Object.values(results)) expect(result.medianMsPerRequest).toBeGreaterThan(0);
++}, 60000);
++
++test("measure per-event logger and span capture overhead", async () => {
++  const iterations = 2000;
++  const measure = async (telemetry: Telemetry) => {
++    const program = Effect.forEach(
++      Array.from({ length: iterations }, (_, index) => index),
++      () =>
++        Effect.gen(function* () {
++          yield* telemetry.emit({
++            runId: "bench",
++            stage: "provider.stream",
++            reason: "none",
++            outcome: "ok",
++            deltaCount: 1,
++            elapsedMs: 1,
++          });
++          yield* Effect.void.pipe(
++            Effect.withSpan("provider.stream", {
++              attributes: {
++                "smartex.run_id": "bench",
++                "smartex.stage": "provider.stream",
++              },
++            }),
++          );
++        }),
++      { discard: true },
++    );
++    const started = performance.now();
++    await Effect.runPromise(program.pipe(Effect.provide(telemetry.layer)));
++    return (performance.now() - started) / iterations;
++  };
++  const median = (values: Array<number>) => [...values].sort((a, b) => a - b)[1] ?? 0;
++  const runs = 3;
++  const disabled: Array<number> = [];
++  const logs: Array<number> = [];
++  const traced: Array<number> = [];
++  for (let run = 0; run < runs; run++) {
++    disabled.push(await measure(createTelemetry({ enabled: false })));
++    logs.push(
++      await measure(createTelemetry({ logPath: join(runDir, `p1-micro-logs-${run}.log`) })),
++    );
++    traced.push(
++      await measure(
++        createTelemetry({
++          logPath: join(runDir, `p1-micro-trace-${run}.log`),
++          captureSpans: true,
++        }),
++      ),
++    );
++  }
++  const results = {
++    disabled: median(disabled),
++    logs: median(logs),
++    "logs+trace": median(traced),
++  };
++  writeFileSync(
++    join(runDir, "p1-micro-overhead.json"),
++    JSON.stringify(
++      { iterations, runs, samples: { disabled, logs, "logs+trace": traced }, results },
++      null,
++      2,
++    ),
++  );
++  for (const value of Object.values(results)) expect(value).toBeGreaterThan(0);
++}, 60000);
++
++test("scan every captured artifact for every injected canary", () => {
++  const files = readdirSync(runDir).filter(
++    (file) => file.startsWith("p1-") && (file.endsWith(".log") || file.endsWith("-spans.json")),
++  );
++  const text = files.map((file) => readFileSync(join(runDir, file), "utf8")).join("\n");
++  const hits = scan(
++    text,
++    canaries.map((entry) => entry.value),
++  );
++  writeFileSync(
++    join(runDir, "p1-canary-scan.json"),
++    JSON.stringify(
++      {
++        files: files.length,
++        canaries: canaries.length,
++        labels: canaries.map((entry) => entry.label),
++        hits,
++      },
++      null,
++      2,
++    ),
++  );
++  expect(hits).toEqual([]);
++});

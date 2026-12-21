@@ -1,0 +1,1881 @@
+diff --git a/apps/server/package.json b/apps/server/package.json
+index 444dfb0..2e2eac6 100644
+--- a/apps/server/package.json
++++ b/apps/server/package.json
+@@ -5,0 +6 @@
++    "@effect/platform-node": "4.2.1",
+diff --git a/apps/server/src/p1-fixture.ts b/apps/server/src/p1-fixture.ts
+new file mode 100644
+index 0000000..594e1d3
+--- /dev/null
++++ b/apps/server/src/p1-fixture.ts
+@@ -0,0 +1,329 @@
++// Controlled fixture for the P1.2 frontend prototype. It is not the production
++// server: it adds turn ids, SSE events, a resume cursor, an explicit Stop and a
++// producer that outlives the HTTP subscription, so B and C can be measured
++// against a contract the current `/api/turns` endpoint does not provide.
++import { once } from "node:events";
++import { createServer } from "node:http";
++import { NodeHttpServer } from "@effect/platform-node";
++import { database, P1 as DatabaseP1 } from "@smartex/database";
++import { P1 } from "@smartex/domain";
++import {
++  Cause,
++  Context,
++  Effect,
++  Exit,
++  Fiber,
++  Layer,
++  ManagedRuntime,
++  Queue,
++  Ref,
++  Semaphore,
++  Stream,
++} from "effect";
++import { HttpRouter } from "effect/http";
++import { HttpApiBuilder } from "effect/http-api";
++import { SqlClient } from "effect/sql";
++
++class Persistence extends Context.Service<
++  Persistence,
++  {
++    list: Effect.Effect<ReadonlyArray<P1.Turn>>;
++    save: (turn: P1.Turn) => Effect.Effect<void>;
++  }
++>()("p1-fixture/Persistence") {}
++
++const memoryPersistence = Layer.effect(
++  Persistence,
++  Effect.gen(function* () {
++    const turns = yield* Ref.make<ReadonlyArray<P1.Turn>>([]);
++    return Persistence.of({
++      list: Ref.get(turns),
++      save: (turn) =>
++        Ref.update(turns, (all) => [...all.filter((saved) => saved.id !== turn.id), turn]),
++    });
++  }),
++);
++
++const sqlPersistence = (port: number) =>
++  Layer.effect(
++    Persistence,
++    Effect.gen(function* () {
++      yield* DatabaseP1.p1Migrate;
++      const sql = yield* SqlClient.SqlClient;
++      const provide = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
++        effect.pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie);
++      return Persistence.of({
++        list: provide(DatabaseP1.p1History),
++        save: (turn) => provide(DatabaseP1.p1Save(turn)),
++      });
++    }),
++  ).pipe(Layer.provide(database(port)), Layer.orDie);
++
++type Subscriber = Queue.Queue<P1.Event, Cause.Done>;
++
++interface ActiveTurn {
++  readonly id: string;
++  readonly question: string;
++  answer: string;
++  status: "streaming" | "done" | "stopped";
++  readonly subscribers: Set<Subscriber>;
++  fiber?: Fiber.Fiber<void, never>;
++}
++
++interface Counters {
++  providerCalls: number;
++  completed: number;
++  stopped: number;
++  failed: number;
++}
++
++class Turns extends Context.Service<
++  Turns,
++  {
++    history: Effect.Effect<P1.History>;
++    send: (question: string) => Effect.Effect<Stream.Stream<P1.Event>>;
++    resume: (id: string, cursor: number) => Effect.Effect<Stream.Stream<P1.Event>>;
++    stop: (id: string) => Effect.Effect<{ stopped: boolean }>;
++    stats: Effect.Effect<P1.Stats>;
++  }
++>()("p1-fixture/Turns") {}
++
++const started = (turn: ActiveTurn): P1.Event => ({
++  event: "started",
++  data: { turnId: turn.id, question: turn.question },
++});
++
++const delta = (turn: ActiveTurn, text: string): P1.Event => ({
++  event: "delta",
++  data: { turnId: turn.id, text, cursor: turn.answer.length },
++});
++
++const finished = (turn: ActiveTurn): P1.Event => ({
++  event: turn.status === "done" ? "done" : "stopped",
++  data: { turnId: turn.id, answer: turn.answer },
++});
++
++const isFinished = (event: P1.Event) => event.event === "done" || event.event === "stopped";
++
++const turnsLayer = (delayMs: number) =>
++  Layer.effect(
++    Turns,
++    Effect.gen(function* () {
++      const scope = yield* Effect.scope;
++      const lock = yield* Semaphore.make(1);
++      const active = yield* Ref.make(new Map<string, ActiveTurn>());
++      const counters = yield* Ref.make<Counters>({
++        providerCalls: 0,
++        completed: 0,
++        stopped: 0,
++        failed: 0,
++      });
++      const subscribers = yield* Ref.make(0);
++      const persistence = yield* Persistence;
++
++      const find = (id: string) => Ref.get(active).pipe(Effect.map((all) => all.get(id)));
++
++      const publish = (turn: ActiveTurn, event: P1.Event) =>
++        Effect.forEach(turn.subscribers, (subscriber) => Queue.offer(subscriber, event), {
++          discard: true,
++        });
++
++      const append = (id: string, text: string) =>
++        lock.withPermit(
++          Effect.gen(function* () {
++            const turn = yield* find(id);
++            if (!turn || turn.status !== "streaming") return;
++            turn.answer += text;
++            yield* publish(turn, delta(turn, text));
++          }),
++        );
++
++      const finalize = (id: string, status: "done" | "stopped") =>
++        Effect.uninterruptible(
++          Effect.gen(function* () {
++            const turn = yield* lock.withPermit(
++              Effect.gen(function* () {
++                const current = yield* find(id);
++                if (!current || current.status !== "streaming") return undefined;
++                current.status = status;
++                return current;
++              }),
++            );
++            if (!turn) return;
++            yield* persistence.save({
++              id: turn.id,
++              question: turn.question,
++              answer: turn.answer,
++              status: turn.status,
++              cursor: turn.answer.length,
++            });
++            yield* Ref.update(counters, (all) => ({
++              ...all,
++              completed: all.completed + (status === "done" ? 1 : 0),
++              stopped: all.stopped + (status === "stopped" ? 1 : 0),
++            }));
++            yield* lock.withPermit(
++              Effect.gen(function* () {
++                yield* publish(turn, finished(turn));
++                yield* Effect.forEach(turn.subscribers, (subscriber) => Queue.end(subscriber), {
++                  discard: true,
++                });
++                yield* Ref.update(active, (all) => {
++                  all.delete(id);
++                  return all;
++                });
++              }),
++            );
++          }),
++        );
++
++      const produce = (turn: ActiveTurn) =>
++        Effect.gen(function* () {
++          yield* Ref.update(counters, (all) => ({ ...all, providerCalls: all.providerCalls + 1 }));
++          yield* Effect.sleep(`${delayMs} millis`);
++          yield* append(turn.id, "Message received. ");
++          yield* Effect.sleep(`${delayMs} millis`);
++          yield* append(turn.id, `You wrote: ${turn.question}`);
++        }).pipe(
++          Effect.onExit((exit) =>
++            finalize(turn.id, Exit.isSuccess(exit) ? "done" : "stopped").pipe(
++              Effect.catchCause((cause) =>
++                Effect.sync(() => console.error("p1 fixture finalize failed", cause)).pipe(
++                  Effect.andThen(
++                    Ref.update(counters, (all) => ({ ...all, failed: all.failed + 1 })),
++                  ),
++                ),
++              ),
++            ),
++          ),
++        );
++
++      const subscribe = (id: string, cursor: number) =>
++        lock.withPermit(
++          Effect.gen(function* () {
++            const turn = yield* find(id);
++            if (!turn) return Stream.empty;
++            const subscriber = yield* Queue.unbounded<P1.Event, Cause.Done>();
++            turn.subscribers.add(subscriber);
++            yield* Ref.update(subscribers, (count) => count + 1);
++            const from = Math.max(0, Math.min(cursor, turn.answer.length));
++            const backlog = turn.answer.slice(from);
++            const replay = backlog ? Stream.make(delta(turn, backlog)) : Stream.empty;
++            return Stream.concat(replay, Stream.fromQueue(subscriber)).pipe(
++              Stream.takeUntil(isFinished),
++              Stream.ensuring(
++                Effect.gen(function* () {
++                  yield* lock.withPermit(
++                    Effect.sync(() => {
++                      turn.subscribers.delete(subscriber);
++                    }),
++                  );
++                  yield* Ref.update(subscribers, (count) => count - 1);
++                  yield* Queue.shutdown(subscriber);
++                }),
++              ),
++            );
++          }),
++        );
++
++      const stream = (turn: ActiveTurn, cursor: number) =>
++        Stream.concat(Stream.make(started(turn)), Stream.unwrap(subscribe(turn.id, cursor)));
++
++      return Turns.of({
++        history: Effect.gen(function* () {
++          const saved = yield* persistence.list;
++          const current = Array.from((yield* Ref.get(active)).values()).map((turn) => ({
++            id: turn.id,
++            question: turn.question,
++            answer: turn.answer,
++            status: turn.status,
++            cursor: turn.answer.length,
++          }));
++          const live = new Set(current.map((turn) => turn.id));
++          return {
++            turns: [...saved.filter((turn) => !live.has(turn.id)), ...current],
++            live: false,
++          };
++        }),
++        send: (question) =>
++          Effect.gen(function* () {
++            const turn: ActiveTurn = {
++              id: crypto.randomUUID(),
++              question,
++              answer: "",
++              status: "streaming",
++              subscribers: new Set(),
++            };
++            yield* lock.withPermit(
++              Ref.update(active, (all) => {
++                all.set(turn.id, turn);
++                return all;
++              }),
++            );
++            turn.fiber = yield* Effect.forkIn(produce(turn), scope);
++            return stream(turn, 0);
++          }),
++        resume: (id, cursor) =>
++          Effect.gen(function* () {
++            const turn = yield* find(id);
++            return turn ? stream(turn, cursor) : Stream.empty;
++          }),
++        stop: (id) =>
++          Effect.gen(function* () {
++            const turn = yield* find(id);
++            if (!turn || turn.status !== "streaming" || !turn.fiber) return { stopped: false };
++            yield* Fiber.interrupt(turn.fiber);
++            return { stopped: true };
++          }),
++        stats: Effect.gen(function* () {
++          const all = yield* Ref.get(counters);
++          const saved = yield* persistence.list;
++          return {
++            ...all,
++            subscribers: yield* Ref.get(subscribers),
++            persisted: saved.length,
++          };
++        }),
++      });
++    }),
++  );
++
++const handlers = HttpApiBuilder.group(P1.Api, "turns", (group) =>
++  group.handleAll({
++    history: () => Effect.flatMap(Turns, (turns) => turns.history),
++    send: ({ payload }) => Effect.flatMap(Turns, (turns) => turns.send(payload)),
++    resume: ({ params, query }) =>
++      Effect.flatMap(Turns, (turns) => turns.resume(params.id, query.cursor ?? 0)),
++    stop: ({ params }) => Effect.flatMap(Turns, (turns) => turns.stop(params.id)),
++    stats: () => Effect.flatMap(Turns, (turns) => turns.stats),
++  }),
++);
++
++export async function startFixture(
++  options: { dbPort?: number; delayMs?: number; port?: number } = {},
++) {
++  const server = createServer();
++  const persistence =
++    options.dbPort === undefined ? memoryPersistence : sqlPersistence(options.dbPort);
++  const api = HttpApiBuilder.layer(P1.Api).pipe(Layer.provide(handlers));
++  const app = HttpRouter.serve(api).pipe(
++    Layer.provide(
++      NodeHttpServer.layer(() => server, { port: options.port ?? 0, host: "127.0.0.1" }),
++    ),
++    Layer.provide(turnsLayer(options.delayMs ?? 250)),
++    Layer.provide(persistence),
++  );
++  const runtime = ManagedRuntime.make(app);
++  void runtime.runFork(Layer.launch(app));
++  await once(server, "listening");
++  const address = server.address();
++  if (!address || typeof address === "string") throw new Error("No TCP listener");
++  return {
++    url: `http://127.0.0.1:${address.port}`,
++    async close() {
++      await runtime.dispose();
++      server.close();
++      server.closeAllConnections();
++    },
++  };
++}
+diff --git a/apps/web/p1-b.html b/apps/web/p1-b.html
+new file mode 100644
+index 0000000..2563984
+--- /dev/null
++++ b/apps/web/p1-b.html
+@@ -0,0 +1,12 @@
++<!doctype html>
++<html lang="en">
++  <head>
++    <meta charset="utf-8" />
++    <meta name="viewport" content="width=device-width, initial-scale=1" />
++    <title>SmartEx · Conversation</title>
++  </head>
++  <body>
++    <div id="root"></div>
++    <script type="module" src="/src/p1/b.tsx"></script>
++  </body>
++</html>
+diff --git a/apps/web/p1-c.html b/apps/web/p1-c.html
+new file mode 100644
+index 0000000..eea0554
+--- /dev/null
++++ b/apps/web/p1-c.html
+@@ -0,0 +1,12 @@
++<!doctype html>
++<html lang="en">
++  <head>
++    <meta charset="utf-8" />
++    <meta name="viewport" content="width=device-width, initial-scale=1" />
++    <title>SmartEx · Conversation</title>
++  </head>
++  <body>
++    <div id="root"></div>
++    <script type="module" src="/src/p1/c.tsx"></script>
++  </body>
++</html>
+diff --git a/apps/web/package.json b/apps/web/package.json
+index 5fc4873..68215a4 100644
+--- a/apps/web/package.json
++++ b/apps/web/package.json
+@@ -5,0 +6 @@
++    "@effect/atom-react": "4.2.1",
+@@ -6,0 +8 @@
++    "effect": "4.2.1",
+diff --git a/apps/web/src/p1/b.tsx b/apps/web/src/p1/b.tsx
+new file mode 100644
+index 0000000..2f21f37
+--- /dev/null
++++ b/apps/web/src/p1/b.tsx
+@@ -0,0 +1,88 @@
++import { useEffect, useRef, useState } from "react";
++import { createRoot } from "react-dom/client";
++import * as p1 from "./client.ts";
++import { applyEvent, initialConversation, pendingTurn, type ConversationState } from "./state.ts";
++import { ConversationView } from "./view.tsx";
++import "../style.css";
++
++function ConversationB() {
++  const [conversation, setConversation] = useState<ConversationState>(initialConversation);
++  const [draft, setDraft] = useState(() => sessionStorage.getItem("draft") ?? "");
++  const active = useRef<string | null>(null);
++
++  useEffect(() => {
++    let cancelled = false;
++    void p1
++      .history()
++      .then(async (loaded) => {
++        if (cancelled) return;
++        const streaming = loaded.turns.find((turn) => turn.status === "streaming");
++        setConversation({
++          turns: loaded.turns,
++          status: streaming ? "sending" : "ready",
++          live: loaded.live,
++        });
++        if (!streaming) return;
++        active.current = streaming.id;
++        try {
++          await p1.consume(p1.resume(streaming.id, streaming.cursor), (event) =>
++            setConversation((state) => applyEvent(state, event)),
++          );
++        } catch {
++          if (!cancelled) setConversation((state) => ({ ...state, status: "interrupted" }));
++        }
++      })
++      .catch(() => {
++        if (!cancelled) setConversation((state) => ({ ...state, status: "unavailable" }));
++      });
++    return () => {
++      cancelled = true;
++    };
++  }, []);
++
++  async function send() {
++    const question = draft.trim();
++    if (conversation.status !== "ready" || !question) return;
++    setConversation((state) => ({
++      ...state,
++      status: "sending",
++      turns: [...state.turns, pendingTurn(question)],
++    }));
++    setDraft("");
++    sessionStorage.removeItem("draft");
++    try {
++      await p1.consume(p1.send(question), (event) => {
++        if (event.event === "started") active.current = event.data.turnId;
++        setConversation((state) => applyEvent(state, event));
++      });
++      sessionStorage.removeItem("draft");
++      setConversation((state) =>
++        state.status === "sending" ? { ...state, status: "ready" } : state,
++      );
++    } catch {
++      setDraft(question);
++      sessionStorage.setItem("draft", question);
++      setConversation((state) => ({ ...state, status: "interrupted" }));
++    }
++  }
++
++  return (
++    <ConversationView
++      turns={conversation.turns}
++      live={conversation.live}
++      state={conversation.status}
++      draft={draft}
++      onDraft={(value) => {
++        sessionStorage.setItem("draft", value);
++        setDraft(value);
++      }}
++      onSend={() => void send()}
++      onStop={() => {
++        if (active.current) void p1.stop(active.current);
++      }}
++      onReload={() => location.reload()}
++    />
++  );
++}
++
++createRoot(document.getElementById("root")!).render(<ConversationB />);
+diff --git a/apps/web/src/p1/c.tsx b/apps/web/src/p1/c.tsx
+new file mode 100644
+index 0000000..aaba90f
+--- /dev/null
++++ b/apps/web/src/p1/c.tsx
+@@ -0,0 +1,97 @@
++import { useEffect, useRef } from "react";
++import { createRoot } from "react-dom/client";
++import { RegistryProvider, useAtom } from "@effect/atom-react";
++import { Atom } from "effect/reactivity";
++import * as p1 from "./client.ts";
++import { applyEvent, initialConversation, pendingTurn, type ConversationState } from "./state.ts";
++import { ConversationView } from "./view.tsx";
++import "../style.css";
++
++const conversationAtom = Atom.make<ConversationState>(initialConversation);
++const draftAtom = Atom.make(sessionStorage.getItem("draft") ?? "");
++
++function ConversationC() {
++  const [conversation, setConversation] = useAtom(conversationAtom);
++  const [draft, setDraft] = useAtom(draftAtom);
++  const active = useRef<string | null>(null);
++
++  useEffect(() => {
++    let cancelled = false;
++    void p1
++      .history()
++      .then(async (loaded) => {
++        if (cancelled) return;
++        const streaming = loaded.turns.find((turn) => turn.status === "streaming");
++        setConversation({
++          turns: loaded.turns,
++          status: streaming ? "sending" : "ready",
++          live: loaded.live,
++        });
++        if (!streaming) return;
++        active.current = streaming.id;
++        try {
++          await p1.consume(p1.resume(streaming.id, streaming.cursor), (event) =>
++            setConversation((state) => applyEvent(state, event)),
++          );
++        } catch {
++          if (!cancelled) setConversation((state) => ({ ...state, status: "interrupted" }));
++        }
++      })
++      .catch(() => {
++        if (!cancelled) setConversation((state) => ({ ...state, status: "unavailable" }));
++      });
++    return () => {
++      cancelled = true;
++    };
++  }, [setConversation]);
++
++  async function send() {
++    const question = draft.trim();
++    if (conversation.status !== "ready" || !question) return;
++    setConversation((state) => ({
++      ...state,
++      status: "sending",
++      turns: [...state.turns, pendingTurn(question)],
++    }));
++    setDraft("");
++    sessionStorage.removeItem("draft");
++    try {
++      await p1.consume(p1.send(question), (event) => {
++        if (event.event === "started") active.current = event.data.turnId;
++        setConversation((state) => applyEvent(state, event));
++      });
++      sessionStorage.removeItem("draft");
++      setConversation((state) =>
++        state.status === "sending" ? { ...state, status: "ready" } : state,
++      );
++    } catch {
++      setDraft(question);
++      sessionStorage.setItem("draft", question);
++      setConversation((state) => ({ ...state, status: "interrupted" }));
++    }
++  }
++
++  return (
++    <ConversationView
++      turns={conversation.turns}
++      live={conversation.live}
++      state={conversation.status}
++      draft={draft}
++      onDraft={(value) => {
++        sessionStorage.setItem("draft", value);
++        setDraft(value);
++      }}
++      onSend={() => void send()}
++      onStop={() => {
++        if (active.current) void p1.stop(active.current);
++      }}
++      onReload={() => location.reload()}
++    />
++  );
++}
++
++createRoot(document.getElementById("root")!).render(
++  <RegistryProvider>
++    <ConversationC />
++  </RegistryProvider>,
++);
+diff --git a/apps/web/src/p1/client.ts b/apps/web/src/p1/client.ts
+new file mode 100644
+index 0000000..2a42821
+--- /dev/null
++++ b/apps/web/src/p1/client.ts
+@@ -0,0 +1,38 @@
++import { P1 } from "@smartex/domain";
++import { Context, Effect, Layer, ManagedRuntime, Stream } from "effect";
++import { FetchHttpClient } from "effect/http";
++import { HttpApiClient } from "effect/http-api";
++
++class P1Client extends Context.Service<P1Client, HttpApiClient.ForApi<typeof P1.Api>>()(
++  "p1-web/P1Client",
++) {}
++
++const layer = Layer.effect(P1Client, HttpApiClient.make(P1.Api, { baseUrl: "/api/p1" })).pipe(
++  Layer.provide(FetchHttpClient.layer),
++);
++
++export const runtime = ManagedRuntime.make(layer);
++
++let clientPromise: Promise<P1Client["Service"]> | undefined;
++
++const getClient = () => (clientPromise ??= runtime.runPromise(P1Client));
++
++const call = <A, E>(f: (client: P1Client["Service"]) => Effect.Effect<A, E>) =>
++  Effect.flatMap(Effect.promise(getClient), f);
++
++export const history = () => runtime.runPromise(call((client) => client.turns.history()));
++
++export const send = (question: string) =>
++  Stream.unwrap(call((client) => client.turns.send({ payload: question })));
++
++export const resume = (id: string, cursor: number) =>
++  Stream.unwrap(call((client) => client.turns.resume({ params: { id }, query: { cursor } })));
++
++export const stop = (id: string) =>
++  runtime.runPromise(call((client) => client.turns.stop({ params: { id } })));
++
++export const consume = <E>(
++  stream: Stream.Stream<P1.Event, E>,
++  onEvent: (event: P1.Event) => void,
++) =>
++  runtime.runPromise(stream.pipe(Stream.runForEach((event) => Effect.sync(() => onEvent(event)))));
+diff --git a/apps/web/src/p1/state.ts b/apps/web/src/p1/state.ts
+new file mode 100644
+index 0000000..0bb6d65
+--- /dev/null
++++ b/apps/web/src/p1/state.ts
+@@ -0,0 +1,52 @@
++import type { P1 } from "@smartex/domain";
++import type { ViewState } from "./view.tsx";
++
++export interface ConversationState {
++  readonly turns: ReadonlyArray<P1.Turn>;
++  readonly status: ViewState;
++  readonly live: boolean;
++}
++
++export const initialConversation: ConversationState = { turns: [], status: "loading", live: false };
++
++export const pendingTurn = (question: string): P1.Turn => ({
++  id: "pending",
++  question,
++  answer: "",
++  status: "streaming",
++  cursor: 0,
++});
++
++export function applyEvent(state: ConversationState, event: P1.Event): ConversationState {
++  if (event.event === "started") {
++    return {
++      ...state,
++      turns: state.turns.map((turn) =>
++        turn.id === "pending" ? { ...turn, id: event.data.turnId } : turn,
++      ),
++    };
++  }
++  if (event.event === "delta") {
++    return {
++      ...state,
++      turns: state.turns.map((turn) => {
++        if (turn.id !== event.data.turnId || event.data.cursor <= turn.cursor) return turn;
++        return { ...turn, answer: turn.answer + event.data.text, cursor: event.data.cursor };
++      }),
++    };
++  }
++  return {
++    ...state,
++    status: "ready",
++    turns: state.turns.map((turn) =>
++      turn.id === event.data.turnId
++        ? {
++            ...turn,
++            answer: event.data.answer,
++            cursor: event.data.answer.length,
++            status: event.event === "done" ? "done" : "stopped",
++          }
++        : turn,
++    ),
++  };
++}
+diff --git a/apps/web/src/p1/view.tsx b/apps/web/src/p1/view.tsx
+new file mode 100644
+index 0000000..ce4cb12
+--- /dev/null
++++ b/apps/web/src/p1/view.tsx
+@@ -0,0 +1,84 @@
++export type ViewState = "loading" | "ready" | "sending" | "unavailable" | "interrupted";
++
++export interface ViewTurn {
++  readonly question: string;
++  readonly answer: string;
++}
++
++export interface ViewProps {
++  readonly turns: ReadonlyArray<ViewTurn>;
++  readonly live: boolean;
++  readonly state: ViewState;
++  readonly draft: string;
++  readonly onDraft: (draft: string) => void;
++  readonly onSend: () => void;
++  readonly onStop?: () => void;
++  readonly onReload: () => void;
++}
++
++export function ConversationView(props: ViewProps) {
++  const { turns, live, state, draft, onDraft, onSend, onStop, onReload } = props;
++  const failed = state === "unavailable" || state === "interrupted";
++  return (
++    <main>
++      <header>
++        <strong>
++          <span>✳</span> SmartEx
++        </strong>
++        <small>{live ? "Fireworks" : "Local simulator"}</small>
++      </header>
++      <section aria-label="Conversation">
++        {!turns.length && state === "ready" && (
++          <div className="empty">
++            <h1>Start a conversation</h1>
++            <p>
++              {live ? "Replies use Fireworks." : "Try a message with a scripted reply."} Completed
++              exchanges stay in local PostgreSQL.
++            </p>
++          </div>
++        )}
++        {turns.map((turn, i) => (
++          <article key={i}>
++            <h2>You</h2>
++            <p>{turn.question}</p>
++            <h2>SmartEx</h2>
++            <p>{turn.answer || "…"}</p>
++          </article>
++        ))}
++      </section>
++      <div role="status">
++        {state === "loading"
++          ? "Loading conversation…"
++          : state === "sending"
++            ? "Receiving reply…"
++            : state === "unavailable"
++              ? "History unavailable."
++              : state === "interrupted"
++                ? "Reply interrupted. Reload to check history. Your draft is saved in this tab."
++                : ""}{" "}
++        {failed && <button onClick={onReload}>Reload</button>}
++      </div>
++      <form
++        onSubmit={(event) => {
++          event.preventDefault();
++          onSend();
++        }}
++      >
++        <input
++          aria-label="Message"
++          placeholder="Write a message…"
++          maxLength={2000}
++          value={draft}
++          onChange={(e) => onDraft(e.target.value)}
++          readOnly={state !== "ready"}
++        />
++        {state === "sending" && onStop && (
++          <button type="button" onClick={onStop}>
++            Stop
++          </button>
++        )}
++        <button disabled={state !== "ready" || !draft.trim()}>Send ↑</button>
++      </form>
++    </main>
++  );
++}
+diff --git a/apps/web/vite.p1.config.ts b/apps/web/vite.p1.config.ts
+new file mode 100644
+index 0000000..c8b1051
+--- /dev/null
++++ b/apps/web/vite.p1.config.ts
+@@ -0,0 +1,23 @@
++import { fileURLToPath } from "node:url";
++import { defineConfig } from "vite";
++
++const root = fileURLToPath(new URL(".", import.meta.url));
++const outDir = process.env.P1_DIST ?? fileURLToPath(new URL("../../.test-results/p1/dist", import.meta.url));
++const entry = process.env.P1_ENTRY ?? "shared";
++const pages = {
++  a: fileURLToPath(new URL("index.html", import.meta.url)),
++  b: fileURLToPath(new URL("p1-b.html", import.meta.url)),
++  c: fileURLToPath(new URL("p1-c.html", import.meta.url)),
++};
++
++export default defineConfig({
++  root,
++  build: {
++    outDir,
++    emptyOutDir: true,
++    manifest: true,
++    rollupOptions: {
++      input: entry === "shared" ? pages : { [entry]: pages[entry as keyof typeof pages] },
++    },
++  },
++});
+diff --git a/packages/database/src/index.ts b/packages/database/src/index.ts
+index 71fb82d..1bc2fd6 100644
+--- a/packages/database/src/index.ts
++++ b/packages/database/src/index.ts
+@@ -32,0 +33,2 @@ export const save = Effect.fn("save")(function* (turn: Turn) {
++
++export * as P1 from "./p1.ts";
+diff --git a/packages/database/src/p1.ts b/packages/database/src/p1.ts
+new file mode 100644
+index 0000000..0e60741
+--- /dev/null
++++ b/packages/database/src/p1.ts
+@@ -0,0 +1,32 @@
++import type { P1 } from "@smartex/domain";
++import { Effect } from "effect";
++import { SqlClient } from "effect/sql";
++
++export const p1Migrate = Effect.gen(function* () {
++  const sql = yield* SqlClient.SqlClient;
++  yield* sql`CREATE TABLE IF NOT EXISTS p1_turns (
++    seq integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++    id text NOT NULL UNIQUE,
++    question text NOT NULL,
++    answer text NOT NULL,
++    status text NOT NULL
++  )`;
++});
++
++export const p1History = Effect.gen(function* () {
++  const sql = yield* SqlClient.SqlClient;
++  const rows = yield* sql<Omit<P1.Turn, "cursor">>`
++    SELECT id, question, answer, status FROM p1_turns ORDER BY seq
++  `;
++  return rows.map((turn) => ({ ...turn, cursor: turn.answer.length }));
++});
++
++export const p1Save = Effect.fn("p1Save")(function* (turn: P1.Turn) {
++  const sql = yield* SqlClient.SqlClient;
++  yield* sql`
++    INSERT INTO p1_turns (id, question, answer, status)
++    VALUES (${turn.id}, ${turn.question}, ${turn.answer}, ${turn.status})
++    ON CONFLICT (id) DO UPDATE
++    SET answer = EXCLUDED.answer, status = EXCLUDED.status
++  `;
++});
+diff --git a/packages/domain/src/index.ts b/packages/domain/src/index.ts
+index 53ea3a5..d7d7777 100644
+--- a/packages/domain/src/index.ts
++++ b/packages/domain/src/index.ts
+@@ -6,0 +7,2 @@ export type Turn = { question: string; answer: string };
++
++export * as P1 from "./p1.ts";
+diff --git a/packages/domain/src/p1.ts b/packages/domain/src/p1.ts
+new file mode 100644
+index 0000000..b7ce5ab
+--- /dev/null
++++ b/packages/domain/src/p1.ts
+@@ -0,0 +1,65 @@
++import { Schema } from "effect";
++import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
++
++export const Turn = Schema.Struct({
++  id: Schema.String,
++  question: Schema.String,
++  answer: Schema.String,
++  status: Schema.Literals(["streaming", "done", "stopped"]),
++  cursor: Schema.Number,
++});
++export type Turn = typeof Turn.Type;
++
++export const History = Schema.Struct({
++  turns: Schema.Array(Turn),
++  live: Schema.Boolean,
++});
++export type History = typeof History.Type;
++
++const Started = Schema.Struct({
++  event: Schema.Literal("started"),
++  data: Schema.fromJsonString(Schema.Struct({ turnId: Schema.String, question: Schema.String })),
++});
++const Delta = Schema.Struct({
++  event: Schema.Literal("delta"),
++  data: Schema.fromJsonString(
++    Schema.Struct({ turnId: Schema.String, text: Schema.String, cursor: Schema.Number }),
++  ),
++});
++const Finished = Schema.Struct({
++  event: Schema.Literals(["done", "stopped"]),
++  data: Schema.fromJsonString(Schema.Struct({ turnId: Schema.String, answer: Schema.String })),
++});
++export const Event = Schema.Union([Started, Delta, Finished]);
++export type Event = typeof Event.Type;
++
++export const Stats = Schema.Struct({
++  providerCalls: Schema.Number,
++  completed: Schema.Number,
++  stopped: Schema.Number,
++  failed: Schema.Number,
++  subscribers: Schema.Number,
++  persisted: Schema.Number,
++});
++export type Stats = typeof Stats.Type;
++
++const Stream = HttpApiSchema.StreamSse({ events: Event, keepAlive: "15 seconds" });
++
++const Turns = HttpApiGroup.make("turns")
++  .add(
++    HttpApiEndpoint.get("history", "/", { success: History }),
++    HttpApiEndpoint.post("send", "/", { payload: Schema.String, success: Stream }),
++    HttpApiEndpoint.get("resume", "/:id/stream", {
++      params: { id: Schema.String },
++      query: { cursor: Schema.optional(Schema.NumberFromString) },
++      success: Stream,
++    }),
++    HttpApiEndpoint.post("stop", "/:id/stop", {
++      params: { id: Schema.String },
++      success: Schema.Struct({ stopped: Schema.Boolean }),
++    }),
++    HttpApiEndpoint.get("stats", "/stats", { success: Stats }),
++  )
++  .prefix("/turns");
++
++export class Api extends HttpApi.make("p1-fixture").add(Turns) {}
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index be9e435..8ca4f50 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -49,0 +50,3 @@ importers:
++      '@effect/platform-node':
++        specifier: 4.2.1
++        version: 4.2.1(effect@4.2.1)(redis@6.4.0)
+@@ -64,0 +68,3 @@ importers:
++      '@effect/atom-react':
++        specifier: 4.2.1
++        version: 4.2.1(effect@4.2.1)(react@19.3.1)(scheduler@0.28.0)
+@@ -67,0 +74,3 @@ importers:
++      effect:
++        specifier: 4.2.1
++        version: 4.2.1
+@@ -115,0 +125,7 @@ packages:
++  '@effect/atom-react@4.2.1':
++    resolution: {integrity: sha512-xM80ymZEG6ZfH3xyGnYZS+haJ2gL6ywkcF7o2bUhXb8/Buh5mGthNM8UDsH07R7L2RFixJu+rWDQtCt1QKGZjQ==}
++    peerDependencies:
++      effect: ^4.2.1
++      react: '>=19.0.0 <20.0.0'
++      scheduler: '>=0.25.0 <0.29.0'
++
+@@ -119,0 +136,13 @@ packages:
++  '@effect/platform-node-shared@4.2.1':
++    resolution: {integrity: sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ==}
++    engines: {node: '>=22.19.0'}
++    peerDependencies:
++      effect: ^4.2.1
++
++  '@effect/platform-node@4.2.1':
++    resolution: {integrity: sha512-CnhbuIoM8oxEzgsRznv7cCyaQtN8XBMoDuUtd7z/V759GlJOBZccu6L84Su5LQb+i1ywoZQ+K2laF8ZX9v7rHQ==}
++    engines: {node: '>=22.19.0'}
++    peerDependencies:
++      effect: ^4.2.1
++      redis: '>=5.1.0 <7.0.0'
++
+@@ -545,0 +575,36 @@ packages:
++  '@redis/bloom@6.4.0':
++    resolution: {integrity: sha512-haBv1OKeJoKxoAxwKEHPDKdoZaLIuWAKNr4VFRF2C3Rjjn7Ese5fijEW6295rMBIyddZfuIOcvH1aZ/yKzy8vQ==}
++    engines: {node: '>= 20.0.0'}
++    peerDependencies:
++      '@redis/client': ^6.4.0
++
++  '@redis/client@6.4.0':
++    resolution: {integrity: sha512-XEFSX0W1BUVFwtWC41vk5P/U5CqvacBWypFbmYHdF1gJeIYWWmEzsM2R5mPb+65SdODFQk7xuuMPFP6s1t9nhw==}
++    engines: {node: '>= 20.0.0'}
++    peerDependencies:
++      '@node-rs/xxhash': ^1.1.0
++      '@opentelemetry/api': '>=1 <2'
++    peerDependenciesMeta:
++      '@node-rs/xxhash':
++        optional: true
++      '@opentelemetry/api':
++        optional: true
++
++  '@redis/json@6.4.0':
++    resolution: {integrity: sha512-Dtxn3c2u5H5r3MA6kMrFI6iSOo4BIwibwkep94BMBD5ba1Eik1UYIwInX9lZ10RdUT4+BD7ZS9lAoORBvXUEYg==}
++    engines: {node: '>= 20.0.0'}
++    peerDependencies:
++      '@redis/client': ^6.4.0
++
++  '@redis/search@6.4.0':
++    resolution: {integrity: sha512-B4L2OD5BMwbOYewQ9KGJfukLUkRQz1gc91TEOxz76KLeJsLbHB0XXa7sKMNoB3JURPWvhuY0PE04fHQVYZPZKg==}
++    engines: {node: '>= 20.0.0'}
++    peerDependencies:
++      '@redis/client': ^6.4.0
++
++  '@redis/time-series@6.4.0':
++    resolution: {integrity: sha512-5QpeIlX/r0h0//JfJ8h4/Il9i0SGHhnOkdcocOhFDp0pb8VgVCEkxeCkUx8IR3g3rlq+uiPIf4NCueveHS9Vbw==}
++    engines: {node: '>= 20.0.0'}
++    peerDependencies:
++      '@redis/client': ^6.4.0
++
+@@ -708,0 +774,3 @@ packages:
++  '@types/ws@8.18.2':
++    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
++
+@@ -954,0 +1023,4 @@ packages:
++  redis@6.4.0:
++    resolution: {integrity: sha512-8Xk9zRovBNDzIO3xRi036QFgijIZKeIPjQJ5VhgxV8nxkxDP5GlE5se71G1I4TnUTojbCtmfKzXpioxlDhHJvg==}
++    engines: {node: '>= 20.0.0'}
++
+@@ -1037,0 +1110,4 @@ packages:
++  undici@8.14.1:
++    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
++    engines: {node: '>=22.19.0'}
++
+@@ -1128,0 +1205,12 @@ packages:
++  ws@8.23.4:
++    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
++    engines: {node: '>=10.0.0'}
++    peerDependencies:
++      bufferutil: ^4.0.1
++      utf-8-validate: '>=5.0.2'
++    peerDependenciesMeta:
++      bufferutil:
++        optional: true
++      utf-8-validate:
++        optional: true
++
+@@ -1134,0 +1223,6 @@ snapshots:
++  '@effect/atom-react@4.2.1(effect@4.2.1)(react@19.3.1)(scheduler@0.28.0)':
++    dependencies:
++      effect: 4.2.1
++      react: 19.3.1
++      scheduler: 0.28.0
++
+@@ -1136,0 +1231,19 @@ snapshots:
++  '@effect/platform-node-shared@4.2.1(effect@4.2.1)':
++    dependencies:
++      '@types/ws': 8.18.2
++      effect: 4.2.1
++      ws: 8.23.4
++    transitivePeerDependencies:
++      - bufferutil
++      - utf-8-validate
++
++  '@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0)':
++    dependencies:
++      '@effect/platform-node-shared': 4.2.1(effect@4.2.1)
++      effect: 4.2.1
++      redis: 6.4.0
++      undici: 8.14.1
++    transitivePeerDependencies:
++      - bufferutil
++      - utf-8-validate
++
+@@ -1350,0 +1464,18 @@ snapshots:
++  '@redis/bloom@6.4.0(@redis/client@6.4.0)':
++    dependencies:
++      '@redis/client': 6.4.0
++
++  '@redis/client@6.4.0': {}
++
++  '@redis/json@6.4.0(@redis/client@6.4.0)':
++    dependencies:
++      '@redis/client': 6.4.0
++
++  '@redis/search@6.4.0(@redis/client@6.4.0)':
++    dependencies:
++      '@redis/client': 6.4.0
++
++  '@redis/time-series@6.4.0(@redis/client@6.4.0)':
++    dependencies:
++      '@redis/client': 6.4.0
++
+@@ -1449,0 +1581,4 @@ snapshots:
++  '@types/ws@8.18.2':
++    dependencies:
++      '@types/node': 26.6.12
++
+@@ -1698,0 +1834,11 @@ snapshots:
++  redis@6.4.0:
++    dependencies:
++      '@redis/bloom': 6.4.0(@redis/client@6.4.0)
++      '@redis/client': 6.4.0
++      '@redis/json': 6.4.0(@redis/client@6.4.0)
++      '@redis/search': 6.4.0(@redis/client@6.4.0)
++      '@redis/time-series': 6.4.0(@redis/client@6.4.0)
++    transitivePeerDependencies:
++      - '@node-rs/xxhash'
++      - '@opentelemetry/api'
++
+@@ -1791,0 +1938,2 @@ snapshots:
++  undici@8.14.1: {}
++
+@@ -1827,0 +1976,2 @@ snapshots:
++
++  ws@8.23.4: {}
+diff --git a/scripts/p1-build.ts b/scripts/p1-build.ts
+new file mode 100644
+index 0000000..5aeeee0
+--- /dev/null
++++ b/scripts/p1-build.ts
+@@ -0,0 +1,116 @@
++import { execFileSync } from "node:child_process";
++import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
++import { join, resolve } from "node:path";
++import { gzipSync } from "node:zlib";
++
++const root = resolve(import.meta.dirname, "..");
++const output = resolve(root, ".test-results/p1");
++const pnpm = resolve(root, ".tools/node_modules/.bin/pnpm");
++
++interface ManifestChunk {
++  readonly file: string;
++  readonly name?: string;
++  readonly src?: string;
++  readonly isEntry?: boolean;
++  readonly imports?: ReadonlyArray<string>;
++  readonly dynamicImports?: ReadonlyArray<string>;
++  readonly css?: ReadonlyArray<string>;
++}
++
++type Manifest = Record<string, ManifestChunk>;
++
++const size = (file: string) => {
++  const bytes = readFileSync(join(root, ".test-results/p1", file));
++  return { raw: bytes.byteLength, gzip: gzipSync(bytes, { level: 9 }).byteLength };
++};
++
++function closure(manifest: Manifest, key: string, seen = new Set<string>()): Set<string> {
++  if (seen.has(key)) return seen;
++  seen.add(key);
++  for (const imported of manifest[key]?.imports ?? []) closure(manifest, imported, seen);
++  return seen;
++}
++
++function jsFiles(manifest: Manifest, keys: Iterable<string>) {
++  const files = new Set<string>();
++  for (const key of keys) {
++    const chunk = manifest[key];
++    if (chunk?.file.endsWith(".js")) files.add(chunk.file);
++  }
++  return [...files];
++}
++
++function measure(name: string) {
++  const dist = join(output, name);
++  const manifest: Manifest = JSON.parse(readFileSync(join(dist, ".vite/manifest.json"), "utf8"));
++  const entries = Object.entries(manifest).filter(([, chunk]) => chunk.isEntry);
++  const sum = (files: ReadonlyArray<string>) =>
++    files.reduce(
++      (total, file) => {
++        const bytes = size(join(name, file));
++        return { raw: total.raw + bytes.raw, gzip: total.gzip + bytes.gzip };
++      },
++      { raw: 0, gzip: 0 },
++    );
++  const pages = entries.map(([key, chunk]) => {
++    const files = jsFiles(manifest, closure(manifest, key));
++    return {
++      page: chunk.src ?? key,
++      ...sum(files),
++      files: files.map((file) => ({ file, ...size(join(name, file)) })),
++    };
++  });
++  const initial = new Set<string>();
++  for (const [key] of entries) for (const id of closure(manifest, key)) initial.add(id);
++  const initialFiles = jsFiles(manifest, initial);
++  const allFiles = readdirSync(join(dist, "assets"))
++    .filter((file) => file.endsWith(".js"))
++    .map((file) => `assets/${file}`);
++  const lazyFiles = allFiles.filter((file) => !initialFiles.includes(file));
++  return {
++    name,
++    entries: entries.map(([, chunk]) => chunk.file),
++    pages,
++    initial: {
++      ...sum(initialFiles),
++      files: initialFiles.map((file) => ({ file, ...size(join(name, file)) })),
++    },
++    total: {
++      ...sum(allFiles),
++      files: allFiles.map((file) => ({ file, ...size(join(name, file)) })),
++    },
++    lazy: lazyFiles.map((file) => ({ file, ...size(join(name, file)) })),
++  };
++}
++
++function build(name: string, entry: string) {
++  execFileSync(pnpm, ["exec", "vite", "build", "--config", "apps/web/vite.p1.config.ts"], {
++    cwd: root,
++    stdio: ["ignore", "ignore", "inherit"],
++    env: { ...process.env, P1_ENTRY: entry, P1_DIST: join(output, name) },
++  });
++}
++
++mkdirSync(output, { recursive: true });
++for (const name of ["a", "b", "c"]) build(name, name);
++build("shared", "shared");
++
++const result = {
++  builds: ["a", "b", "c"].map(measure),
++  shared: measure("shared"),
++  compression: "zlib gzip level 9",
++};
++writeFileSync(join(output, "bundle.json"), JSON.stringify(result, null, 2) + "\n");
++
++const kb = (bytes: number) => (bytes / 1024).toFixed(1);
++console.log("| build | initial raw | initial gzip | total raw | total gzip | lazy chunks |");
++console.log("|---|---|---|---|---|---|");
++for (const build of result.builds) {
++  console.log(
++    `| ${build.name} | ${kb(build.initial.raw)} kB | ${kb(build.initial.gzip)} kB | ${kb(build.total.raw)} kB | ${kb(build.total.gzip)} kB | ${build.lazy.length} |`,
++  );
++}
++console.log("\nShared build chunks:");
++for (const file of result.shared.total.files) {
++  console.log(`- ${file.file}: ${kb(file.raw)} kB raw, ${kb(file.gzip)} kB gzip`);
++}
+diff --git a/scripts/p1-e2e.ts b/scripts/p1-e2e.ts
+new file mode 100644
+index 0000000..57135b3
+--- /dev/null
++++ b/scripts/p1-e2e.ts
+@@ -0,0 +1,132 @@
++import { execFileSync, spawn } from "node:child_process";
++import { mkdirSync, rmSync } from "node:fs";
++import { createServer } from "node:net";
++import { resolve } from "node:path";
++import { preview } from "vite";
++import { start } from "../apps/server/src/index.ts";
++import { startFixture } from "../apps/server/src/p1-fixture.ts";
++
++const root = resolve(import.meta.dirname, "..");
++const output = resolve(root, ".test-results/p1/e2e");
++const project = `smartex-p1-${crypto.randomUUID()}`;
++const compose = (...args: string[]) =>
++  execFileSync(
++    "docker",
++    [
++      "compose",
++      "--progress",
++      "quiet",
++      "--env-file",
++      "/dev/null",
++      "-p",
++      project,
++      "-f",
++      "infra/compose.yaml",
++      ...args,
++    ],
++    { cwd: root, stdio: ["inherit", "pipe", "inherit"], encoding: "utf8" },
++  );
++
++const sharedDist = resolve(root, ".test-results/p1/shared");
++process.env.P1_ENTRY = "shared";
++process.env.P1_DIST = sharedDist;
++rmSync(output, { recursive: true, force: true });
++mkdirSync(output, { recursive: true });
++
++if (process.env.P1_SKIP_BUILD !== "1") {
++  execFileSync(process.execPath, ["scripts/p1-build.ts"], { cwd: root, stdio: "inherit" });
++}
++
++compose("up", "-d", "--wait", "--wait-timeout", "60");
++const dbPort = Number(compose("port", "db", "5432").trim().split(":").at(-1));
++
++const freePort = () =>
++  new Promise<number>((resolve) => {
++    const server = createServer();
++    server.listen(0, "127.0.0.1", () => {
++      const address = server.address();
++      const port = typeof address === "string" || !address ? 0 : address.port;
++      server.close(() => resolve(port));
++    });
++  });
++
++const api = await start(dbPort, 0);
++const fast = await startFixture({ dbPort, delayMs: 250, port: await freePort() });
++const slow = await startFixture({ dbPort, delayMs: 900, port: await freePort() });
++console.log("API", api.url, "fixture", fast.url, "slow fixture", slow.url);
++
++const serve = async (fixture: { url: string }) =>
++  preview({
++    configFile: resolve(root, "apps/web/vite.p1.config.ts"),
++    preview: {
++      host: "127.0.0.1",
++      port: await freePort(),
++      strictPort: true,
++      proxy: {
++        "/api/p1": {
++          target: fixture.url,
++          rewrite: (path) => path.replace(/^\/api\/p1/, ""),
++        },
++        "/api/turns": api.url,
++      },
++    },
++  });
++
++const timing = await serve(fast);
++const resume = await serve(slow);
++const timingUrl = timing.resolvedUrls!.local[0]!;
++const resumeUrl = resume.resolvedUrls!.local[0]!;
++console.log("Preview", timingUrl, resumeUrl);
++
++let failed = false;
++try {
++  for (const [phase, baseUrl] of [
++    ["timing", timingUrl],
++    ["resume", resumeUrl],
++  ] as const) {
++    const run = resolve(output, phase);
++    mkdirSync(run, { recursive: true });
++    console.log(`\n=== ${phase} ===`);
++    const status = await new Promise<number>((done) => {
++      const child = spawn(
++        resolve(root, "node_modules/.bin/playwright"),
++        ["test", "-c", "tests/p1/playwright.config.ts"],
++        {
++          cwd: root,
++          stdio: "inherit",
++          env: { ...process.env, BASE_URL: baseUrl, RUN_DIR: run, P1_PHASE: phase },
++        },
++      );
++      child.on("error", (error) => {
++        console.error("playwright spawn error", error);
++        done(1);
++      });
++      child.on("exit", (code, signal) => {
++        console.log("playwright exit", phase, code, signal);
++        done(code ?? 1);
++      });
++    });
++    if (status !== 0) failed = true;
++    if (phase === "timing") {
++      compose(
++        "exec",
++        "-T",
++        "db",
++        "psql",
++        "-U",
++        "smartex",
++        "-d",
++        "smartex",
++        "-c",
++        "TRUNCATE turns, p1_turns",
++      );
++    }
++  }
++} finally {
++  await Promise.all([timing.close(), resume.close()]);
++  await Promise.all([fast.close(), slow.close()]);
++  await api.close();
++  compose("down", "-v");
++}
++console.log("\nArtifacts:", output);
++if (failed) process.exitCode = 1;
+diff --git a/scripts/p1-timing.ts b/scripts/p1-timing.ts
+new file mode 100644
+index 0000000..634f3db
+--- /dev/null
++++ b/scripts/p1-timing.ts
+@@ -0,0 +1,50 @@
++import { readFileSync, writeFileSync } from "node:fs";
++import { resolve } from "node:path";
++
++const root = resolve(import.meta.dirname, "..");
++const file = resolve(root, ".test-results/p1/e2e/timing/timing.jsonl");
++const rows = readFileSync(file, "utf8")
++  .trim()
++  .split("\n")
++  .map(
++    (line) =>
++      JSON.parse(line) as { variant: string; runs: Array<{ firstMs: number; doneMs: number }> },
++  );
++
++const median = (values: ReadonlyArray<number>) => {
++  const sorted = [...values].sort((a, b) => a - b);
++  const middle = Math.floor(sorted.length / 2);
++  return sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
++};
++const mean = (values: ReadonlyArray<number>) =>
++  values.reduce((total, value) => total + value, 0) / values.length;
++
++const summary = rows.map(({ variant, runs }) => {
++  const first = runs.map((run) => run.firstMs);
++  const done = runs.map((run) => run.doneMs);
++  return {
++    variant,
++    samples: runs.length,
++    first: {
++      mean: mean(first),
++      median: median(first),
++      min: Math.min(...first),
++      max: Math.max(...first),
++    },
++    done: {
++      mean: mean(done),
++      median: median(done),
++      min: Math.min(...done),
++      max: Math.max(...done),
++    },
++  };
++});
++writeFileSync(
++  resolve(root, ".test-results/p1/timing-summary.json"),
++  JSON.stringify(summary, null, 2) + "\n",
++);
++for (const row of summary) {
++  console.log(
++    `${row.variant} n=${row.samples} first mean ${row.first.mean.toFixed(0)}ms median ${row.first.median.toFixed(0)}ms [${row.first.min},${row.first.max}] · done mean ${row.done.mean.toFixed(0)}ms median ${row.done.median.toFixed(0)}ms [${row.done.min},${row.done.max}]`,
++  );
++}
+diff --git a/tests/p1/p1.spec.ts b/tests/p1/p1.spec.ts
+new file mode 100644
+index 0000000..faa1c82
+--- /dev/null
++++ b/tests/p1/p1.spec.ts
+@@ -0,0 +1,259 @@
++import { appendFileSync } from "node:fs";
++import { expect, test, type Page, type TestInfo } from "@playwright/test";
++
++const phase = process.env.P1_PHASE as "timing" | "resume";
++const runDir = process.env.RUN_DIR!;
++
++interface Variant {
++  readonly name: "A" | "B" | "C";
++  readonly path: string;
++  readonly api: string;
++  readonly stop: boolean;
++  readonly stats: boolean;
++}
++
++const variants: ReadonlyArray<Variant> = [
++  { name: "A", path: "/", api: "/api/turns", stop: false, stats: false },
++  { name: "B", path: "/p1-b.html", api: "/api/p1/turns", stop: true, stats: true },
++  { name: "C", path: "/p1-c.html", api: "/api/p1/turns", stop: true, stats: true },
++];
++
++interface Metrics {
++  submit?: number;
++  first?: number;
++  done?: number;
++}
++
++async function open(page: Page, variant: Variant) {
++  await page.addInitScript(() => {
++    const scope = window as unknown as { __p1?: Metrics };
++    scope.__p1 = {};
++    const metrics = () => (scope.__p1 ??= {});
++    document.addEventListener(
++      "submit",
++      () => {
++        const current = metrics();
++        current.submit = performance.now();
++        (current as Metrics & { articles?: number }).articles =
++          document.querySelectorAll("article").length;
++      },
++      true,
++    );
++    new MutationObserver(() => {
++      const current = metrics() as Metrics & { articles?: number; ticks?: number };
++      current.ticks = (current.ticks ?? 0) + 1;
++      const articles = document.querySelectorAll("article");
++      const answer = articles
++        .item(articles.length - 1)
++        ?.querySelector("p:last-of-type")
++        ?.textContent?.trim();
++      if (
++        current.submit !== undefined &&
++        current.first === undefined &&
++        articles.length > (current.articles ?? 0) &&
++        answer &&
++        answer !== "…"
++      ) {
++        current.first = performance.now();
++      }
++      const status = document.querySelector("[role=status]")?.textContent ?? "";
++      (current as Record<string, unknown>).lastAnswer = answer;
++      (current as Record<string, unknown>).lastStatus = status;
++      if (
++        current.first !== undefined &&
++        current.done === undefined &&
++        !status.includes("Receiving") &&
++        !status.includes("Loading")
++      ) {
++        current.done = performance.now();
++      }
++    }).observe(document, { childList: true, subtree: true, characterData: true });
++  });
++  await page.goto(variant.path);
++  await expect(page.getByRole("textbox")).toBeEditable();
++}
++
++const answerOf = (page: Page) => page.locator("article").last().locator("p").last();
++const inputOf = (page: Page) => page.getByRole("textbox");
++
++async function send(page: Page, question: string) {
++  await page.evaluate(() => {
++    (window as unknown as { __p1: Metrics }).__p1 = {};
++  });
++  const input = inputOf(page);
++  await input.fill(question);
++  await input.press("Enter");
++  await expect(answerOf(page)).toHaveText("Message received.", { timeout: 10000 });
++}
++
++async function finish(page: Page, question: string) {
++  await expect(inputOf(page)).toBeEditable({ timeout: 15000 });
++  await expect(answerOf(page)).toHaveText(`Message received. You wrote: ${question}`);
++}
++
++async function timing(page: Page) {
++  return page.evaluate(() => (window as unknown as { __p1: Metrics }).__p1);
++}
++
++function record(entry: Record<string, unknown>) {
++  appendFileSync(`${runDir}/timing.jsonl`, JSON.stringify(entry) + "\n");
++}
++
++async function stats(request: import("@playwright/test").APIRequestContext, variant: Variant) {
++  return request.get(`${variant.api}/stats`).then((response) => response.json());
++}
++
++async function screenshot(page: Page, info: TestInfo, name: string) {
++  await page.screenshot({ path: info.outputPath(`${name}.png`) });
++}
++
++test.describe("P1 composer", () => {
++  test("all variants render the same composer", async ({ page }, info) => {
++    const snapshots: Array<{ form: string; header: string; status: string }> = [];
++    for (const variant of variants) {
++      await open(page, variant);
++      snapshots.push({
++        form: await page.locator("form").evaluate((element) => element.outerHTML),
++        header: await page.locator("header").innerText(),
++        status: (await page.getByRole("status").innerText()).trim(),
++      });
++      await screenshot(page, info, `start-${variant.name}`);
++    }
++    expect(snapshots[1]).toEqual(snapshots[0]);
++    expect(snapshots[2]).toEqual(snapshots[0]);
++  });
++
++  test("streams a reply, records timing, and reloads one saved exchange", async ({
++    page,
++    request,
++  }, info) => {
++    test.skip(phase !== "timing", "timing phase only");
++    for (const variant of variants) {
++      const before = variant.stats ? await stats(request, variant) : undefined;
++      await open(page, variant);
++      const runs: Array<Metrics & { firstMs: number; doneMs: number }> = [];
++      let question = "";
++      for (let run = 0; run < 10; run++) {
++        question = `When is the ${variant.name} review ${run}?`;
++        await send(page, question);
++        if (run === 0) await screenshot(page, info, `stream-${variant.name}`);
++        await finish(page, question);
++        const metrics = await timing(page);
++        runs.push({
++          ...metrics,
++          firstMs: Math.round((metrics.first ?? 0) - (metrics.submit ?? 0)),
++          doneMs: Math.round((metrics.done ?? 0) - (metrics.submit ?? 0)),
++        });
++      }
++      record({ variant: variant.name, runs });
++      await page.reload();
++      await expect(inputOf(page)).toBeEditable();
++      const articles = page.locator("article").filter({ hasText: question });
++      await expect(articles).toHaveCount(1);
++      await expect(articles.locator("p").last()).toHaveText(
++        `Message received. You wrote: ${question}`,
++      );
++      await expect(inputOf(page)).toHaveValue("");
++      await screenshot(page, info, `reloaded-${variant.name}`);
++      if (before && variant.stats) {
++        const after = await stats(request, variant);
++        expect(after.providerCalls - before.providerCalls).toBe(10);
++        expect(after.completed - before.completed).toBe(10);
++        expect(after.persisted - before.persisted).toBe(10);
++      }
++    }
++  });
++
++  test("resumes an in-flight turn after reload without duplicating text", async ({
++    page,
++    request,
++  }, info) => {
++    test.skip(phase !== "resume", "resume phase only");
++    for (const variant of variants.filter((candidate) => candidate.stop)) {
++      const before = await stats(request, variant);
++      await open(page, variant);
++      const question = `Resume ${variant.name}?`;
++      await send(page, question);
++      await page.reload();
++      await expect(page.getByRole("status")).toContainText("Receiving reply…");
++      await page.locator("article").last().scrollIntoViewIfNeeded();
++      await screenshot(page, info, `resume-${variant.name}`);
++      await finish(page, question);
++      const articles = page.locator("article").filter({ hasText: question });
++      await expect(articles).toHaveCount(1);
++      await expect(articles.locator("p").last()).toHaveText(
++        `Message received. You wrote: ${question}`,
++      );
++      const after = await stats(request, variant);
++      expect(after.providerCalls - before.providerCalls).toBe(1);
++      expect(after.completed - before.completed).toBe(1);
++      expect(after.persisted - before.persisted).toBe(1);
++      await screenshot(page, info, `resumed-${variant.name}`);
++    }
++  });
++
++  test("A cannot resume a turn across reload", async ({ page }, info) => {
++    test.skip(phase !== "resume", "resume phase only");
++    const variant = variants[0]!;
++    await open(page, variant);
++    const question = "Reload A?";
++    await send(page, question);
++    await page.reload();
++    await expect(page.getByRole("status")).not.toContainText("Receiving reply…");
++    await screenshot(page, info, "a-reload-in-flight");
++    await page.waitForTimeout(1000);
++    await page.reload();
++    await expect(answerOf(page)).toHaveText(`Message received. You wrote: ${question}`);
++  });
++
++  test("stops only the chosen turn", async ({ page, request }, info) => {
++    test.skip(phase !== "resume", "resume phase only");
++    for (const variant of variants.filter((candidate) => candidate.stop)) {
++      const before = await stats(request, variant);
++      await open(page, variant);
++      const keep = `Keep ${variant.name}?`;
++      await send(page, keep);
++      await finish(page, keep);
++      const stop = `Stop ${variant.name}?`;
++      await send(page, stop);
++      await page.getByRole("button", { name: "Stop" }).click();
++      await expect(inputOf(page)).toBeEditable();
++      await expect(answerOf(page)).toHaveText("Message received.");
++      const first = page.locator("article").filter({ hasText: keep }).locator("p").last();
++      await expect(first).toHaveText(`Message received. You wrote: ${keep}`);
++      const after = await stats(request, variant);
++      expect(after.providerCalls - before.providerCalls).toBe(2);
++      expect(after.completed - before.completed).toBe(1);
++      expect(after.stopped - before.stopped).toBe(1);
++      expect(after.persisted - before.persisted).toBe(2);
++      await page
++        .locator("article")
++        .last()
++        .evaluate((element) => element.scrollIntoView({ block: "center" }));
++      await screenshot(page, info, `stopped-${variant.name}`);
++      await page.reload();
++      await expect(inputOf(page)).toBeEditable();
++      await expect(
++        page.locator("article").filter({ hasText: stop }).locator("p").last(),
++      ).toHaveText("Message received.");
++    }
++  });
++
++  test("keeps the draft when the request fails", async ({ page }, info) => {
++    test.skip(phase !== "timing", "timing phase only");
++    for (const variant of variants) {
++      await open(page, variant);
++      await page.route(`**${variant.api}`, (route) => route.abort());
++      const question = `Draft ${variant.name}?`;
++      await inputOf(page).fill(question);
++      await inputOf(page).press("Enter");
++      await expect(page.getByRole("status")).toContainText("interrupted");
++      await expect(inputOf(page)).toHaveValue(question);
++      await screenshot(page, info, `interrupted-${variant.name}`);
++      await page.unrouteAll();
++      await page.reload();
++      await expect(inputOf(page)).toBeEditable();
++      await expect(inputOf(page)).toHaveValue(question);
++    }
++  });
++});
+diff --git a/tests/p1/playwright.config.ts b/tests/p1/playwright.config.ts
+new file mode 100644
+index 0000000..2c2b5d8
+--- /dev/null
++++ b/tests/p1/playwright.config.ts
+@@ -0,0 +1,21 @@
++import { defineConfig } from "@playwright/test";
++
++const dir = process.env.RUN_DIR;
++if (!dir || !process.env.BASE_URL) throw new Error("Run scripts/p1-e2e.ts");
++
++export default defineConfig({
++  workers: 1,
++  retries: 0,
++  timeout: 90000,
++  outputDir: `${dir}/artifacts`,
++  reporter: [
++    ["list"],
++    ["json", { outputFile: `${dir}/summary.json` }],
++    ["html", { open: "never", outputFolder: `${dir}/report` }],
++  ],
++  use: {
++    baseURL: process.env.BASE_URL,
++    trace: "retain-on-failure",
++    screenshot: "only-on-failure",
++  },
++});
+diff --git a/tests/unit/p1-fixture.test.ts b/tests/unit/p1-fixture.test.ts
+new file mode 100644
+index 0000000..ee868dd
+--- /dev/null
++++ b/tests/unit/p1-fixture.test.ts
+@@ -0,0 +1,170 @@
++import { afterAll, beforeAll, describe, expect, it } from "vitest";
++import { startFixture } from "../../apps/server/src/p1-fixture.ts";
++
++interface Frame {
++  readonly event: string;
++  readonly data: Record<string, unknown>;
++}
++
++function stream(response: Response) {
++  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
++  let buffer = "";
++  const frames: Array<Frame> = [];
++  return {
++    async next(): Promise<Frame> {
++      while (frames.length === 0) {
++        const { value, done } = await reader.read();
++        if (done) throw new Error("Stream ended");
++        buffer += value;
++        const blocks = buffer.split("\n\n");
++        buffer = blocks.pop()!;
++        for (const block of blocks) {
++          const event = block.match(/^event: (.+)$/m)?.[1];
++          const data = block.match(/^data: (.+)$/m)?.[1];
++          if (event && data) frames.push({ event, data: JSON.parse(data) });
++        }
++      }
++      return frames.shift()!;
++    },
++    async all(): Promise<ReadonlyArray<Frame>> {
++      while (true) {
++        const { value, done } = await reader.read();
++        if (done) return frames.splice(0);
++        buffer += value;
++        const blocks = buffer.split("\n\n");
++        buffer = blocks.pop()!;
++        for (const block of blocks) {
++          const event = block.match(/^event: (.+)$/m)?.[1];
++          const data = block.match(/^data: (.+)$/m)?.[1];
++          if (event && data) frames.push({ event, data: JSON.parse(data) });
++        }
++      }
++    },
++    async close() {
++      await reader.cancel();
++    },
++  };
++}
++
++const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
++
++describe("P1 fixture contract", () => {
++  let fixture: Awaited<ReturnType<typeof startFixture>>;
++  const stats = () => fetch(`${fixture.url}/turns/stats`).then((response) => response.json());
++  const history = () =>
++    fetch(`${fixture.url}/turns`).then((response) => response.json()) as Promise<{
++      turns: ReadonlyArray<{
++        id: string;
++        question: string;
++        answer: string;
++        status: string;
++        cursor: number;
++      }>;
++    }>;
++  const send = (question: string) =>
++    fetch(`${fixture.url}/turns`, {
++      method: "POST",
++      headers: { "content-type": "application/json" },
++      body: JSON.stringify(question),
++    });
++
++  beforeAll(async () => {
++    fixture = await startFixture();
++  });
++
++  afterAll(async () => {
++    await fixture.close();
++  });
++
++  it("keeps producing after the subscriber disconnects", async () => {
++    const response = await send("When is the review?");
++    const events = stream(response);
++    const first = await events.next();
++    expect(first.event).toBe("started");
++    expect(await stats()).toMatchObject({ providerCalls: 1, completed: 0, subscribers: 1 });
++    await events.close();
++
++    expect(await stats()).toMatchObject({ providerCalls: 1, completed: 0, subscribers: 0 });
++    await sleep(800);
++    expect(await stats()).toMatchObject({
++      providerCalls: 1,
++      completed: 1,
++      stopped: 0,
++      persisted: 1,
++    });
++    const saved = await history();
++    expect(saved.turns).toHaveLength(1);
++    expect(saved.turns[0]).toMatchObject({
++      question: "When is the review?",
++      answer: "Message received. You wrote: When is the review?",
++      status: "done",
++    });
++  });
++
++  it("resumes from a cursor without repeating text or inference", async () => {
++    const response = await send("Second question");
++    const events = stream(response);
++    const started = await events.next();
++    const firstDelta = await events.next();
++    expect(firstDelta).toMatchObject({ event: "delta", data: { text: "Message received. " } });
++    await events.close();
++
++    const turnId = String(started.data.turnId);
++    const active = (await history()).turns.find((turn) => turn.id === turnId)!;
++    expect(active).toMatchObject({ status: "streaming", answer: "Message received. ", cursor: 18 });
++    const beforeResume = await stats();
++
++    const resumed = stream(
++      await fetch(`${fixture.url}/turns/${turnId}/stream?cursor=${active.cursor}`),
++    );
++    const replay = await resumed.all();
++    const text = replay
++      .filter((frame) => frame.event === "delta")
++      .map((frame) => String(frame.data.text))
++      .join("");
++    expect(text).toBe("You wrote: Second question");
++    expect(text.match(/Message received\./g)).toBeNull();
++    expect(replay.at(-1)).toMatchObject({
++      event: "done",
++      data: { answer: "Message received. You wrote: Second question" },
++    });
++    const afterResume = await stats();
++    expect(afterResume.providerCalls).toBe(beforeResume.providerCalls);
++    expect(afterResume.completed).toBe(beforeResume.completed + 1);
++    expect(afterResume.persisted).toBe(beforeResume.persisted + 1);
++    expect(afterResume.subscribers).toBe(0);
++  });
++
++  it("stops only the chosen turn", async () => {
++    const before = await stats();
++    const first = stream(await send("Keep this one"));
++    const firstStarted = await first.next();
++    expect((await first.all()).at(-1)?.event).toBe("done");
++    const firstId = String(firstStarted.data.turnId);
++
++    const second = stream(await send("Stop this one"));
++    const secondStarted = await second.next();
++    await second.next();
++    const stop = await fetch(`${fixture.url}/turns/${String(secondStarted.data.turnId)}/stop`, {
++      method: "POST",
++    }).then((response) => response.json());
++    expect(stop).toEqual({ stopped: true });
++    expect((await second.all()).at(-1)).toMatchObject({ event: "stopped" });
++
++    const turns = (await history()).turns;
++    expect(turns.find((turn) => turn.id === firstId)).toMatchObject({
++      answer: "Message received. You wrote: Keep this one",
++      status: "done",
++    });
++    expect(turns.find((turn) => turn.id === String(secondStarted.data.turnId))).toMatchObject({
++      answer: "Message received. ",
++      status: "stopped",
++    });
++    expect(await stats()).toMatchObject({
++      providerCalls: before.providerCalls + 2,
++      completed: before.completed + 1,
++      stopped: before.stopped + 1,
++      persisted: before.persisted + 2,
++    });
++  });
++});
