@@ -53,8 +53,8 @@ The [server](../apps/server/src/index.ts) runs migrations before listening and o
 
 The SDK evidence concerns Effect 4.2.1, RivetKit 3.1.4 and `@rivet-dev/pi` 0.5.9. No new engine benchmark or paid inference ran. A browser preference is a poor proxy for a long-lived workload. Treating it as a runtime benchmark would repeat the original scope mistake.
 
-## Proposed first demonstration needs approval
+## M1 starts with first run and the shared shell
 
-Approve the state contract and reference layouts first. Then the browser team can exercise the shell with scripted states while the server team tests initialization against disposable PostgreSQL. Integrate both before judging the result: start unavailable, recover, complete first use, restart, return, change language and reload. Compare both widths against the gallery and follow the [review checklist](development/08-review.md).
+The [M1 specifications and implementation plan](implementation/m1/README.md) turn these findings into workstreams, open decisions and acceptance checks. Compare the integrated result against both gallery widths.
 
 This sequence sets work order only. The general UI and platform studies exclude offensive functionality and cannot establish whole-product parity.

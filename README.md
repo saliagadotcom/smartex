@@ -1,6 +1,6 @@
 # SmartEx
 
-SmartEx is a TypeScript and Effect 4 rewrite of ARTEX. ARTEX defines the expected behavior. The [research plan](docs/plan.md) describes what to verify before choosing an architecture or scheduling implementation.
+SmartEx is a TypeScript and Effect 4 rewrite of ARTEX. Start with the [M1 specifications and implementation plan](docs/implementation/m1/README.md). The [research plan](docs/plan.md) explains how to verify reference behavior.
 
 Run `just setup`, then `just verify`. `just dev` starts a local simulator for testing the development stack. It needs no provider credentials and does not define the product.
 

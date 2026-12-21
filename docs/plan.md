@@ -2,7 +2,7 @@
 
 **Decision: SmartEx starts fresh.** No ARTEX data import, in-place upgrade or legacy schema compatibility is required. This does not change the user-facing behavior we aim to preserve. See the [findings and proposed sequence](reference-review.md).
 
-**Keep ARTEX’s observable behavior and navigation as the reference. Choose the TypeScript and Effect 4 implementation separately.** Reopen Rivet for evaluation without adopting it. No first milestone or redesign is approved.
+**Keep ARTEX’s observable behavior and navigation as the reference. Choose the TypeScript and Effect 4 implementation separately.** The [M1 specifications](implementation/m1/README.md) cover first run and the shared shell. No redesign is approved. Rivet remains open for other workloads.
 
 The previous research studied one screen in depth. At [ARTEX ab27718](https://github.com/BaaRai/ARTEX/tree/ab27718c7b7034e0ef833015710c436ef14444fe), Git lists 29 `page.tsx` files and three `layout.tsx` files under `web/src/app`, versus 12 PNGs in `screenshots`. Neither count measures functionality. A page can redirect, expose several states or share behavior with other pages. The [historical studies](research/README.md) cannot establish product coverage.
 
