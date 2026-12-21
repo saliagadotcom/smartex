@@ -3,6 +3,7 @@
 - Run `just setup` in a new checkout. Use `just pnpm` rather than a global pnpm. See [setup](docs/development/01-getting-started.md) and [troubleshooting](docs/development/06-troubleshooting.md).
 - Keep `ARTEX/` and `spikes/` out of application imports, workspace tooling and application commits. The [V1 scope](docs/strategy/03-v1-scope.md) is a target, not implemented behavior.
 - Use TypeScript and Effect 4. Compose services in `apps/server`, render React in `apps/web`, keep shared contracts in `packages/domain`, PostgreSQL in `packages/database` and provider logic in `packages/ai`.
+- Before writing or reviewing Effect code, load [developing-with-effect](.agents/skills/developing-with-effect/SKILL.md). For Effect tests also load [testing-effect](.agents/skills/testing-effect/SKILL.md). If your agent has no skill loader, read the linked files directly.
 - Import other packages through `@smartex/*` public exports. Run `just arch` after moving imports. Fix the dependency direction instead of adding exceptions. See [architecture rules](docs/development/04-architecture-rules.md).
 - Use `just test` for fast feedback and `just check` for static checks. Run `just verify` before handing back code. Report any skipped or blocked checks.
 - Use `just integration` or `just e2e` for isolated databases and automatic cleanup. `just dev` shares persistent data across worktrees. Never reset it to fix a test. See [database](docs/development/05-database.md).
