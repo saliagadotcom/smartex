@@ -2,7 +2,7 @@
 
 **A person should be able to leave a conversation halfway through writing, sending or reading, then return knowing what happened and what to do next.** They should never have to send a message again just to find out whether it arrived.
 
-This draft covers standalone chat. It proposes what to keep, change, add and defer from the [ARTEX inventory](../research/01-reference-application.md). The browser studies used the reference UI with synthetic data. The [runtime experiments](../research/spikes/README.md) used scripted answers. Neither establishes what SmartEx ships today or commits every capability to V1.
+The [product strategy](01-product-strategy.md) explains who we’re building for. This map applies the [product principles](04-product-principles.md) to standalone chat from the [ARTEX inventory](../research/01-reference-application.md). The [V1 scope](03-v1-scope.md) sets release requirements. The browser studies used the reference UI with synthetic data. The [runtime experiments](../research/spikes/README.md) used scripted answers. Neither establishes what SmartEx ships today.
 
 ## Five questions test the product
 
