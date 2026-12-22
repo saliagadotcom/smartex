@@ -1,7 +1,7 @@
 set positional-arguments
 export PATH := justfile_directory() / '.tools/node_modules/.bin' + ':' + justfile_directory() / 'node_modules/.bin' + ':' + env('PATH')
 sources := 'apps/*/src packages/*/src scripts tests'
-format := sources + ' apps/web/index.html .dependency-cruiser.cjs package.json tsconfig.json apps/*/package.json packages/*/package.json'
+format := sources + ' apps/web/*.html .dependency-cruiser.cjs package.json tsconfig.json apps/*/package.json packages/*/package.json'
 compose := 'docker compose --env-file /dev/null -p smartex-dev -f infra/compose.yaml'
 
 default:

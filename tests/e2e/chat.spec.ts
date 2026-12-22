@@ -10,7 +10,7 @@ test(
   "conversation streams and survives reload",
   { tag: "@provider-smoke" },
   async ({ page }, info) => {
-    await page.goto("/");
+    await page.goto("/simulator.html");
     await expect(
       page.getByText(live ? "Fireworks" : "Local simulator", { exact: true }),
     ).toBeVisible();
@@ -38,7 +38,7 @@ test(
 test("failed request keeps the question available", async ({ page }, info) => {
   test.skip(live);
   await page.setViewportSize({ width: 390, height: 760 });
-  await page.goto("/");
+  await page.goto("/simulator.html");
   const input = page.getByRole("textbox");
   await expect(input).toBeEditable();
   await page.route("**/api/turns", (route) => route.abort());

@@ -82,6 +82,7 @@ try {
       await web.listen();
       process.env.BASE_URL = web.resolvedUrls!.local[0]!;
       console.info("Browser", process.env.BASE_URL);
+      console.info("Simulator", new URL("/simulator.html", process.env.BASE_URL).href);
     }
     if (test) {
       process.env.LIVE = live ? "1" : "0";
