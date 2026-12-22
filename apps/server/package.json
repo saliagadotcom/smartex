@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@effect/platform-node": "4.2.1",
+    "@node-rs/argon2": "2.2.2",
     "@smartex/ai": "workspace:*",
     "@smartex/database": "workspace:*",
     "@smartex/domain": "workspace:*",
