@@ -1,6 +1,6 @@
 # M1: First run and application shell
 
-**A new installation can recover from an outage, initialize once, sign in again after a restart and retain the user's display preferences.** Compare the result with the [ARTEX gallery](https://ampcode.com/artifacts/smartex-research-plan-d3149e80-20aa-4d72-b89f-e1e814653a10) at desktop and phone widths. This is a specification, not shipped behavior or approval to start coding.
+**M1 engineering work is closed on `m1-wave-e`.** A new installation can recover from an outage, initialize once, sign in again after a restart and retain display preferences. See the [acceptance record](delivery.md#wave-e-engineering-closeout), [desktop and phone comparison](https://ampcode.com/artifacts/m1-visual-review-c0c2ce9d-2a5b-4735-8601-71c3b840f108?version=2) and [M2 proposal](../m2/README.md). This closeout does not approve a merge, release or final copy.
 
 The [reference review](../../reference-review.md) distinguishes browser observations from source readings. Use `ab27718` for comparisons. M1 covers first use, access and shared navigation. It does not define the release backlog. The empty logs screen is a visual fixture, not a landing-page decision. No ARTEX migration, live model calls, distributed runtime or implementation of destination features belongs in M1.
 
@@ -24,7 +24,7 @@ The [reference review](../../reference-review.md) distinguishes browser observat
 | M1.6 | Appearance and language survive reload locally | [Preferences](interface.md#16-preferences-and-localization) |
 | M1.7 | Integrated proof, isolation and handoff | [Delivery and tests](delivery.md) |
 
-## Decisions before coding
+## Decisions before product sign-off
 
 The owner chose fresh installations and reference behavior. React, TypeScript, Effect 4 and PostgreSQL are the foundation. Use Effect Schema and HttpApi for shared interfaces, Effect Atom for shared browser state, and Tailwind with shadcn/ui primitives for the visual layer. Adopt only the components used in this milestone. Keep Rivet, Workflow and Cluster out of setup: a single local transaction satisfies the observed durability requirement. This says nothing about future workloads.
 

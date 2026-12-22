@@ -1,6 +1,6 @@
 # M1 delivery and acceptance
 
-**Start with two independent tracks: visual foundations and typed contracts.** Merge each prerequisite before its consumers start. The [milestone decisions](README.md#decisions-before-coding) control final acceptance. This schedule does not authorize implementation or release.
+**Waves A–E delivered first run and the shared shell.** See the [closeout](#wave-e-engineering-closeout) and [remaining product decisions](README.md#decisions-before-product-sign-off). The original schedule below records dependencies.
 
 ## Each task has one writer
 
@@ -58,4 +58,11 @@ Base `464cf57`, integrated code `9e0ed70`. On macOS arm64 with Node 26.10, Chrom
 
 Independent review caught a report-retention risk and a cleanup ordering bug. Disposable tests now use a synthetic proof. Development uses a random token in an owner-only temporary file. Cleanup attempts both server shutdowns even if file removal fails.
 
-**M1 sign-off remains open.** Require CI on the integrated revision and owner approval of the provisional account, branding, setup instructions, terms and landing page. Only Geist is bundled. Access forms are in English. Destination pages remain fixtures. See [first run](../../development/01-getting-started.md) and [test commands](../../development/03-testing.md).
+## Wave E engineering closeout
+
+`21a8d4a` → `be90f36` completes the visual pass. Local `just verify` passed 53 unit, 19 integration and 23 browser tests. A1–A7 retain the Wave D evidence above; the manual outage and zoom runs were not repeated in Wave E. The production web build passed. No paid provider calls ran.
+
+- A4: [14 paired views](https://ampcode.com/artifacts/m1-visual-review-c0c2ce9d-2a5b-4735-8601-71c3b840f108?version=2) compare scripted states at 1280 × 900 and 390 × 844. Playwright checks navigation, rail and drawer icon spacing, preference sizing and focus. These checks do not establish pixel parity across entire pages.
+- A5: first-run strings and navigation now cover English and eight translations. Browser checks cover French reload and translated form layout. Only Geist is bundled.
+
+**Release remains separate.** The SmartEx mark, account label, private-file setup instructions and provisional terms await final approval. The current Dashboard fallback and single company option are fixtures. The [M2 proposal](../m2/README.md) addresses routing and company selection. Require independent review and green CI on the integrated revision before sign-off. See [first run](../../development/01-getting-started.md) and [test commands](../../development/03-testing.md).
