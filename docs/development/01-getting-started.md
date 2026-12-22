@@ -11,8 +11,13 @@ Setup installs the pinned pnpm under `.tools`, workspace dependencies from the l
 
 **Isolated browser tests:** `just e2e-ui` opens Playwright with a disposable database. Use this when another thread is developing on the same machine.
 
-**Persistent development:** `just dev` starts PostgreSQL, applies migrations, then runs the API and Vite. Open the printed browser address, send a question and reload. You should see the same completed reply. Press Ctrl+C, then `just stop` to stop PostgreSQL without losing history.
+## First run with persistent data
 
-This is a local development scaffold. It has one shared transcript, a scripted reply per message and no authentication. Keep it on loopback. See the [research plan](../plan.md) for product decisions.
+1. Run `just dev`. All worktrees share `smartex-dev`. The server applies pending migrations. Use `just e2e first-run.spec.ts` instead for a disposable installation.
+2. Open the printed browser address. On a fresh installation, the API terminal prints **a file path**, never the setup token. Open that private temporary file locally, copy its contents into Setup token and choose a new password of at least 12 characters. Never share the file or paste the token into a thread.
+3. Setup creates one owner. Sign out from the profile menu and sign back in with the same password. The shell shows placeholder pages. Open Preferences to change appearance or language.
+4. Press Ctrl+C, then `just stop`. Normal shutdown removes the token file. Restarting before setup issues a new token. After setup, restart keeps the owner and does not issue another token.
+
+Keep this development stack on loopback. The separate simulator at `/simulator.html` and `/api/turns` remain unauthenticated and share a transcript. Use synthetic messages only. See the [research plan](../plan.md) for product decisions.
 
 [Commands](02-commands.md) · [Testing](03-testing.md) · [Architecture](04-architecture-rules.md) · [Database](05-database.md) · [Troubleshooting](06-troubleshooting.md)

@@ -159,6 +159,9 @@ test("a missing schema is unavailable, never setup required", async () => {
       expect(response.status).toBe(503);
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect((await response.json())._tag).toBe("AccessUnavailable");
+      await run(name, migrate);
+      const recovered = await new Browser(api.url).request("/api/auth/status");
+      expect(await recovered.json()).toEqual({ _tag: "SetupRequired" });
     } finally {
       await api.close();
     }

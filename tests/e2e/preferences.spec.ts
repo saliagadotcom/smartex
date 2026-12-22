@@ -166,12 +166,20 @@ test("a language change reloads this tab, persists, and leaves a clean profile i
   await script(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
+  const sibling = await page.context().newPage();
+  await script(sibling);
+  await sibling.goto("/");
+  await expect(sibling.getByRole("heading", { name: "Dashboard" })).toBeVisible();
   const panel = await openPreferences(page);
   await panel.getByRole("combobox", { name: "Language" }).click();
   await page.getByRole("option", { name: "Français" }).click();
 
   await expect(page.locator("html")).toHaveAttribute("lang", "fr");
   await expect(page.getByRole("heading", { name: "Tableau de bord" })).toBeVisible();
+  await expect(sibling.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await sibling.reload();
+  await expect(sibling.getByRole("heading", { name: "Tableau de bord" })).toBeVisible();
+  await sibling.close();
   await expect(page.getByRole("button", { name: "Vue d'ensemble" })).toBeVisible();
   await expect(page.getByRole("banner").getByRole("button", { name: "Rechercher" })).toBeVisible();
   await page.screenshot({ path: info.outputPath("french-1280.png"), animations: "disabled" });

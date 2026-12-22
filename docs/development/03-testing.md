@@ -7,6 +7,8 @@
 
 Use `just integration restart.test.ts` to run one file or `just integration -t 'new server'` to run a matching scenario against a fresh database. Each invocation starts its own database. Tests selected together still share it.
 
+**First run:** `just e2e first-run.spec.ts` checks pending and aborted status requests, then uses the real API and PostgreSQL for setup in two browser profiles, sign-out, Back, sign-in and cookie loss. Start a new invocation for a fresh installation. The test uses a synthetic proof and disables tracing and automatic failure captures. `just integration access.test.ts` covers overlapping setup on two HTTP servers, expiry and recovery. `just e2e preferences.spec.ts` uses scripted access responses.
+
 Parallel runs get distinct Compose projects, ports and output directories. The harness removes test volumes and the temporary Vite cache on exit. It keeps reports and screenshots for review. Browser tests in one run share a database. Use a unique message or assert on the turn you created.
 
 **On failure:** open the printed `.test-results/<project>/` directory. Look for `server.log`, `browser.log`, `summary.json`, `report/index.html` and `artifacts/`. Use `just pnpm exec playwright show-report <report-directory>` or `just pnpm exec playwright show-trace <trace.zip>`. Keep traces local because they contain browser data.

@@ -1,8 +1,19 @@
 import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, appendFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  appendFileSync,
+  rmSync,
+  mkdtempSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { parseEnv } from "node:util";
+import { Redacted } from "effect";
 import { createServer } from "vite";
 import { start } from "../apps/server/src/index.ts";
 
@@ -35,6 +46,7 @@ const compose = (...args: string[]) =>
     { stdio: ["inherit", "pipe", "inherit"], encoding: "utf8" },
   );
 let api: Awaited<ReturnType<typeof start>> | undefined;
+let operatorDir: string | undefined;
 let web: Awaited<ReturnType<typeof createServer>> | undefined;
 let child: ReturnType<typeof spawn> | undefined;
 const stop = new AbortController();
@@ -70,7 +82,20 @@ try {
   else if (mode === "migrate" || mode === "seed")
     await run("node", "packages/database/src/cli.ts", mode);
   else {
-    if (mode !== "web") api = await start(Number(process.env.DB_PORT), test ? 0 : 4100, key);
+    if (mode !== "web") {
+      // Playwright records form actions in reports, even with tracing disabled.
+      const token = Redacted.make(
+        test ? "synthetic-disposable-setup" : randomBytes(32).toString("base64url"),
+      );
+      api = await start(Number(process.env.DB_PORT), test ? 0 : 4100, token, key);
+      if (api.fresh) {
+        operatorDir = mkdtempSync(resolve(tmpdir(), "smartex-setup-"));
+        const path = resolve(operatorDir, "token");
+        writeFileSync(path, Redacted.value(token), { mode: 0o600, flag: "wx" });
+        if (test) process.env.SMARTEX_TEST_TOKEN_FILE = path;
+        else console.info("Setup token file (local operator only):", path);
+      }
+    }
     const target = api?.url ?? "http://127.0.0.1:4100";
     console.info("API", target);
     if (mode !== "server") {
@@ -98,8 +123,15 @@ try {
   }
 } finally {
   try {
-    await web?.close();
-    await api?.close();
+    try {
+      if (operatorDir) rmSync(operatorDir, { recursive: true, force: true });
+    } finally {
+      try {
+        await web?.close();
+      } finally {
+        await api?.close();
+      }
+    }
   } finally {
     if (test) {
       compose("down", "-v");
