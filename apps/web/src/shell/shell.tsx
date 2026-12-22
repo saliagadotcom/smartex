@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PanelLeftIcon, SearchIcon } from "lucide-react";
+import { useI18n } from "../i18n/index.ts";
 import {
   Button,
   Drawer,
@@ -43,6 +44,7 @@ function useIsMobile() {
  * sign-out is reported through `onSignOut`, so no feature or access logic lives
  * here. Desktop collapse lasts seven days; the drawer is a separate, initially
  * closed surface whose open state survives a width round trip until reload.
+ * The appearance settings that describe this layout arrive as props.
  */
 function Shell({
   brand,
@@ -54,8 +56,12 @@ function Shell({
   onSignOut,
   preferences,
   collapseMode = "icon",
+  sidebarVariant = "floating",
+  contentLayout = "full-width",
+  navbarStyle = "sticky",
   children,
 }: ShellProps) {
+  const { t } = useI18n();
   const isMobile = useIsMobile();
   const [desktopOpen, setDesktopOpen] = useState(readSidebarOpen);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -121,6 +127,7 @@ function Shell({
     : collapseMode === "icon"
       ? "md:pl-16"
       : "md:pl-0";
+  const floating = sidebarVariant === "floating";
   const sidebar = (rail: boolean, onOverlay: boolean) => (
     <Sidebar
       brand={brand}
@@ -143,53 +150,83 @@ function Shell({
       <div className="min-h-dvh bg-background text-foreground">
         {desktopOpen || collapseMode === "icon" ? (
           <aside
-            aria-label="Navigation"
+            aria-label={t("Navigation")}
             className={cn(
-              "fixed inset-y-0 left-0 z-30 hidden p-2 md:block",
+              "fixed inset-y-0 left-0 z-30 hidden md:block",
+              floating ? "p-2" : "p-0",
               desktopOpen ? "w-[17rem]" : "w-16",
             )}
           >
             <div
               data-slot="shell-card"
-              className="h-full overflow-hidden rounded-xl border bg-sidebar text-sidebar-foreground shadow-sm"
+              className={cn(
+                "h-full overflow-hidden bg-sidebar text-sidebar-foreground",
+                floating ? "rounded-xl border shadow-sm" : "border-r",
+              )}
             >
               {sidebar(!desktopOpen, false)}
             </div>
           </aside>
         ) : null}
         <div className={cn("flex min-h-dvh flex-col", contentOffset)}>
-          <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center gap-1 border-b bg-background px-3">
-            <Button
-              ref={toggleRef}
-              variant="ghost"
-              size="icon-sm"
-              className="-ml-1"
-              aria-label="Toggle navigation"
-              aria-expanded={navigationOpen}
-              onClick={toggleNavigation}
+          <div
+            data-slot={sidebarVariant === "inset" ? "shell-content-card" : undefined}
+            className={cn(
+              "flex flex-col",
+              sidebarVariant === "inset"
+                ? "m-2 min-h-[calc(100dvh-1rem)] rounded-xl border bg-background"
+                : "min-h-dvh",
+            )}
+          >
+            <header
+              className={cn(
+                "z-20 flex h-12 shrink-0 items-center gap-1 border-b bg-background px-3",
+                navbarStyle === "sticky" ? "sticky top-0" : "relative",
+              )}
             >
-              <PanelLeftIcon />
-            </Button>
-            <div role="separator" aria-orientation="vertical" className="mx-1 h-4 w-px bg-border" />
-            <Button
-              ref={searchRef}
-              variant="ghost"
-              size="sm"
-              className="gap-2 px-2 font-normal text-muted-foreground"
-              onClick={() => setSearchOpen(true)}
-              aria-keyshortcuts="Meta+J Control+J"
-            >
-              <SearchIcon aria-hidden />
-              <span>Search</span>
-              <kbd
-                aria-hidden
-                className="inline-flex h-5 items-center rounded border bg-muted px-1.5 font-medium text-[10px]"
+              <Button
+                ref={toggleRef}
+                variant="ghost"
+                size="icon-sm"
+                className="-ml-1"
+                aria-label={t("Toggle navigation")}
+                aria-expanded={navigationOpen}
+                onClick={toggleNavigation}
               >
-                {shortcut}
-              </kbd>
-            </Button>
-          </header>
-          <main className="flex-1 px-4 py-6 md:px-6">{children}</main>
+                <PanelLeftIcon />
+              </Button>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                className="mx-1 h-4 w-px bg-border"
+              />
+              <Button
+                ref={searchRef}
+                variant="ghost"
+                size="sm"
+                className="gap-2 px-2 font-normal text-muted-foreground"
+                onClick={() => setSearchOpen(true)}
+                aria-keyshortcuts="Meta+J Control+J"
+              >
+                <SearchIcon aria-hidden />
+                <span>{t("Search")}</span>
+                <kbd
+                  aria-hidden
+                  className="inline-flex h-5 items-center rounded border bg-muted px-1.5 font-medium text-[10px]"
+                >
+                  {shortcut}
+                </kbd>
+              </Button>
+            </header>
+            <main
+              className={cn(
+                "flex-1 px-4 py-6 md:px-6",
+                contentLayout === "centered" && "mx-auto w-full max-w-4xl",
+              )}
+            >
+              {children}
+            </main>
+          </div>
         </div>
         <Drawer open={overlayOpen} onOpenChange={setDrawerOpen}>
           <DrawerContent
@@ -201,8 +238,10 @@ function Shell({
               toggleRef.current?.focus();
             }}
           >
-            <DrawerTitle className="sr-only">Navigation</DrawerTitle>
-            <DrawerDescription className="sr-only">Destinations and account.</DrawerDescription>
+            <DrawerTitle className="sr-only">{t("Navigation")}</DrawerTitle>
+            <DrawerDescription className="sr-only">
+              {t("Destinations and account.")}
+            </DrawerDescription>
             {sidebar(false, isMobile)}
           </DrawerContent>
         </Drawer>

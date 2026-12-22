@@ -69,4 +69,21 @@ export const vi: Dictionary = {
   "{count} errors": "{count} lỗi",
   Reload: "Tải lại",
   Retry: "Thử lại",
+  Navigation: "Điều hướng",
+  Destinations: "Điểm đến",
+  "Destinations and account.": "Điểm đến và tài khoản.",
+  "Account menu": "Menu tài khoản",
+  "Toggle navigation": "Hiện hoặc ẩn điều hướng",
+  Owner: "Chủ sở hữu",
+  "Current page": "Trang hiện tại",
+  "Search destinations": "Tìm điểm đến",
+  "Search destinations…": "Tìm điểm đến…",
+  "Filter the sidebar destinations by name or group.":
+    "Lọc các điểm đến ở thanh bên theo tên hoặc nhóm.",
+  "No destinations match “{query}”.": "Không có điểm đến nào khớp với “{query}”.",
+  "Provisional copy, pending approval": "Nội dung tạm thời, đang chờ phê duyệt",
+  "Empty destination fixture": "Điểm đến trống (bản mẫu)",
+  "Not implemented": "Chưa triển khai",
+  "No product content in M1. This page only checks navigation and layout.":
+    "Chưa có nội dung sản phẩm trong M1. Trang này chỉ kiểm tra điều hướng và bố cục.",
 };

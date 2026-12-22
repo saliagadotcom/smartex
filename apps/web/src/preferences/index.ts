@@ -34,7 +34,12 @@ export {
   type ThemeMode,
   type ThemePreset,
 } from "./appearance.ts";
-export { PreferenceControls, type PreferenceControlsProps } from "./preferences.tsx";
+export {
+  PreferenceControls,
+  PreferenceFields,
+  type PreferenceControlsProps,
+  type PreferenceFieldsProps,
+} from "./preferences.tsx";
 export { appearanceAtom, useAppearance, type AppearanceController } from "./state.ts";
 export {
   browserCookies,

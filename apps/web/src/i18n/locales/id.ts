@@ -68,4 +68,21 @@ export const id: Dictionary = {
   "{count} errors": "{count} error",
   Reload: "Muat ulang",
   Retry: "Coba lagi",
+  Navigation: "Navigasi",
+  Destinations: "Tujuan",
+  "Destinations and account.": "Tujuan dan akun.",
+  "Account menu": "Menu akun",
+  "Toggle navigation": "Tampilkan atau sembunyikan navigasi",
+  Owner: "Pemilik",
+  "Current page": "Halaman saat ini",
+  "Search destinations": "Cari tujuan",
+  "Search destinations…": "Cari tujuan…",
+  "Filter the sidebar destinations by name or group.":
+    "Saring tujuan bilah samping berdasarkan nama atau grup.",
+  "No destinations match “{query}”.": "Tidak ada tujuan yang cocok dengan “{query}”.",
+  "Provisional copy, pending approval": "Teks sementara, menunggu persetujuan",
+  "Empty destination fixture": "Tujuan kosong (purwarupa)",
+  "Not implemented": "Belum diimplementasikan",
+  "No product content in M1. This page only checks navigation and layout.":
+    "Belum ada konten produk di M1. Halaman ini hanya menguji navigasi dan tata letak.",
 };

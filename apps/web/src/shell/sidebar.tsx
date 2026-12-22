@@ -6,6 +6,7 @@ import {
   SettingsIcon,
   UserRoundIcon,
 } from "lucide-react";
+import { useI18n } from "../i18n/index.ts";
 import {
   Popover,
   PopoverContent,
@@ -55,6 +56,7 @@ function Sidebar({
   closedGroups,
   onToggleGroup,
 }: SidebarProps) {
+  const { t } = useI18n();
   const groups = [...new Set(destinations.map((destination) => destination.group))].map(
     (group) => ({
       group,
@@ -68,7 +70,7 @@ function Sidebar({
         <Brand brand={brand} rail={rail} />
         <Context context={context} rail={rail} />
       </div>
-      <nav aria-label="Destinations" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+      <nav aria-label={t("Destinations")} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {groups.map((group, index) => {
           const open = rail || !closedGroups.includes(group.group);
           return (
@@ -227,6 +229,7 @@ function Profile({
   preferences: ShellProps["preferences"];
   onSignOut: () => void;
 }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<"menu" | "preferences">("menu");
   const panel = useRef<HTMLDivElement>(null);
@@ -248,7 +251,7 @@ function Profile({
       <PopoverTrigger asChild>
         <button
           type="button"
-          aria-label={rail ? `${account.name} account` : undefined}
+          aria-label={rail ? `${account.name} ${t("Profile")}` : undefined}
           className={cn(
             "flex w-full items-center gap-2 rounded-md p-1.5 text-left transition-colors outline-none",
             "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring",
@@ -276,7 +279,7 @@ function Profile({
         ref={panel}
         tabIndex={-1}
         role="dialog"
-        aria-label={view === "menu" ? "Account menu" : "Preferences"}
+        aria-label={view === "menu" ? t("Account menu") : t("Preferences")}
         side={overlay ? "top" : "right"}
         align={overlay ? "center" : "end"}
         // The trigger sits inside the card's footer inset, so the desktop panel
@@ -295,7 +298,7 @@ function Profile({
               className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
             >
               <SettingsIcon aria-hidden className="size-4" />
-              Preferences
+              {t("Preferences")}
             </button>
             <button
               type="button"
@@ -306,7 +309,7 @@ function Profile({
               className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-sm text-destructive outline-none hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <LogOutIcon aria-hidden className="size-4" />
-              Sign out
+              {t("Sign out")}
             </button>
           </>
         ) : (

@@ -3,7 +3,48 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>SmartEx · Conversation</title>
+    <title>SmartEx</title>
+    <script>
+      // Paints the saved appearance and language before the application module
+      // runs, so a reload never flashes the default theme. The module re-applies
+      // both with validation; keep these keys in sync with
+      // preferences/appearance.ts and i18n/locale.ts.
+      (function () {
+        var root = document.documentElement;
+        var saved = {};
+        try {
+          document.cookie.split(";").forEach(function (part) {
+            var at = part.indexOf("=");
+            if (at > 0) {
+              saved[part.slice(0, at).trim()] = decodeURIComponent(part.slice(at + 1).trim());
+            }
+          });
+        } catch (error) {}
+        var keys = [
+          "theme_mode",
+          "theme_preset",
+          "font",
+          "content_layout",
+          "navbar_style",
+          "sidebar_variant",
+          "sidebar_collapsible",
+        ];
+        keys.forEach(function (name) {
+          if (!saved[name]) return;
+          root.setAttribute("data-" + name.replace(/_/g, "-"), saved[name]);
+        });
+        var mode = saved.theme_mode || "light";
+        var dark =
+          mode === "dark" ||
+          (mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches === true);
+        root.classList.toggle("dark", dark);
+        root.style.colorScheme = dark ? "dark" : "light";
+        try {
+          var locale = localStorage.getItem("smartex.locale");
+          if (locale) root.lang = locale;
+        } catch (error) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

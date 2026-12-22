@@ -69,4 +69,21 @@ export const ptBR: Dictionary = {
   "{count} errors": "{count} erros",
   Reload: "Reload",
   Retry: "Nova tentativa",
+  Navigation: "Navegação",
+  Destinations: "Destinos",
+  "Destinations and account.": "Destinos e conta.",
+  "Account menu": "Menu da conta",
+  "Toggle navigation": "Mostrar ou ocultar a navegação",
+  Owner: "Proprietário",
+  "Current page": "Página atual",
+  "Search destinations": "Pesquisar destinos",
+  "Search destinations…": "Pesquisar destinos…",
+  "Filter the sidebar destinations by name or group.":
+    "Filtre os destinos da barra lateral por nome ou grupo.",
+  "No destinations match “{query}”.": "Nenhum destino corresponde a “{query}”.",
+  "Provisional copy, pending approval": "Texto provisório, aguardando aprovação",
+  "Empty destination fixture": "Destino vazio (protótipo)",
+  "Not implemented": "Não implementado",
+  "No product content in M1. This page only checks navigation and layout.":
+    "Sem conteúdo de produto no M1. Esta página só verifica a navegação e o layout.",
 };

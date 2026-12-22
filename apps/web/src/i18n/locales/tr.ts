@@ -68,4 +68,21 @@ export const tr: Dictionary = {
   "{count} errors": "{count} hata",
   Reload: "Yeniden yükle",
   Retry: "Yeniden dene",
+  Navigation: "Gezinme",
+  Destinations: "Sayfalar",
+  "Destinations and account.": "Sayfalar ve hesap.",
+  "Account menu": "Hesap menüsü",
+  "Toggle navigation": "Gezinmeyi göster veya gizle",
+  Owner: "Sahip",
+  "Current page": "Geçerli sayfa",
+  "Search destinations": "Sayfa ara",
+  "Search destinations…": "Sayfa ara…",
+  "Filter the sidebar destinations by name or group.":
+    "Kenar çubuğu sayfalarını ada veya gruba göre filtreleyin.",
+  "No destinations match “{query}”.": "“{query}” ile eşleşen sayfa yok.",
+  "Provisional copy, pending approval": "Geçici metin, onay bekliyor",
+  "Empty destination fixture": "Boş sayfa (taslak)",
+  "Not implemented": "Uygulanmadı",
+  "No product content in M1. This page only checks navigation and layout.":
+    "M1'de ürün içeriği yok. Bu sayfa yalnızca gezinmeyi ve yerleşimi denetler.",
 };

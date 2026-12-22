@@ -15,6 +15,15 @@ type Destination = {
 /** How the desktop sidebar looks once the user collapses it. */
 type CollapseMode = "icon" | "offcanvas";
 
+/** Desktop sidebar chrome. Matches the appearance setting of the same name. */
+type SidebarVariant = "floating" | "inset" | "sidebar";
+
+/** Page content width. Matches the appearance setting of the same name. */
+type ContentLayout = "full-width" | "centered";
+
+/** Header behavior. Matches the appearance setting of the same name. */
+type NavbarStyle = "sticky" | "scroll";
+
 type ShellProps = {
   /** Approved brand. The icon rail shows the mark alone. */
   brand: { name: string; mark?: ReactNode };
@@ -31,7 +40,10 @@ type ShellProps = {
   /** M1.6 preference controls, shown beside the sidebar or over the drawer. */
   preferences: ReactNode;
   collapseMode?: CollapseMode;
+  sidebarVariant?: SidebarVariant;
+  contentLayout?: ContentLayout;
+  navbarStyle?: NavbarStyle;
   children: ReactNode;
 };
 
-export type { CollapseMode, Destination, ShellProps };
+export type { CollapseMode, ContentLayout, Destination, NavbarStyle, ShellProps, SidebarVariant };

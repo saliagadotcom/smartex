@@ -69,4 +69,21 @@ export const fr: Dictionary = {
   "{count} errors": "{count} erreurs",
   Reload: "Recharger",
   Retry: "Réessayer",
+  Navigation: "Navigation",
+  Destinations: "Destinations",
+  "Destinations and account.": "Destinations et compte.",
+  "Account menu": "Menu du compte",
+  "Toggle navigation": "Afficher ou masquer la navigation",
+  Owner: "Propriétaire",
+  "Current page": "Page actuelle",
+  "Search destinations": "Rechercher des destinations",
+  "Search destinations…": "Rechercher des destinations…",
+  "Filter the sidebar destinations by name or group.":
+    "Filtrer les destinations de la barre latérale par nom ou par groupe.",
+  "No destinations match “{query}”.": "Aucune destination ne correspond à « {query} ».",
+  "Provisional copy, pending approval": "Texte provisoire, en attente d'approbation",
+  "Empty destination fixture": "Destination vide (maquette)",
+  "Not implemented": "Non implémenté",
+  "No product content in M1. This page only checks navigation and layout.":
+    "Aucun contenu produit dans M1. Cette page sert uniquement à vérifier la navigation et la mise en page.",
 };

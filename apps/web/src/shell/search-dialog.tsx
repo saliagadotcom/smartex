@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type KeyboardEvent, type RefObject } from "react";
 import { SearchIcon } from "lucide-react";
+import { useI18n } from "../i18n/index.ts";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, Input, cn } from "../ui/index.ts";
 import type { Destination } from "./types.ts";
 
@@ -28,6 +29,7 @@ function SearchDialog({
   onNavigate,
   returnFocus,
 }: SearchDialogProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [highlighted, setHighlighted] = useState(0);
   const listId = useId();
@@ -79,9 +81,9 @@ function SearchDialog({
           returnFocus.current?.focus();
         }}
       >
-        <DialogTitle className="sr-only">Search destinations</DialogTitle>
+        <DialogTitle className="sr-only">{t("Search destinations")}</DialogTitle>
         <DialogDescription className="sr-only">
-          Filter the sidebar destinations by name or group.
+          {t("Filter the sidebar destinations by name or group.")}
         </DialogDescription>
         <div className="flex items-center gap-2 border-b px-3">
           <SearchIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
@@ -92,7 +94,7 @@ function SearchDialog({
             aria-activedescendant={activeId}
             aria-autocomplete="list"
             autoComplete="off"
-            placeholder="Search destinations…"
+            placeholder={t("Search destinations…")}
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
@@ -106,7 +108,7 @@ function SearchDialog({
           <ul
             id={listId}
             role="listbox"
-            aria-label="Destinations"
+            aria-label={t("Destinations")}
             className="max-h-80 overflow-y-auto p-1"
           >
             {matches.map((destination, index) => (
@@ -130,13 +132,15 @@ function SearchDialog({
                 <span className="ml-auto shrink-0 text-xs text-muted-foreground">
                   {destination.group}
                 </span>
-                {destination.href === activeHref && <span className="sr-only">Current page</span>}
+                {destination.href === activeHref && (
+                  <span className="sr-only">{t("Current page")}</span>
+                )}
               </li>
             ))}
           </ul>
         ) : (
           <p role="status" className="px-3 py-8 text-center text-sm text-muted-foreground">
-            No destinations match “{query.trim()}”.
+            {t("No destinations match “{query}”.", { query: query.trim() })}
           </p>
         )}
       </DialogContent>
