@@ -41,3 +41,21 @@ Before B, freeze the shared UI boundary: the shell accepts page content, prefere
 | A7 | Simulator and dependency regressions | Existing scripted smoke tests pass, imports remain acyclic, and a fresh checkout follows the documented setup. |
 
 Run `just test` and `just check` during development, `just integration` for real SQL and `just e2e` for browser integration. Run `just verify` once on the integrated revision. Record A1–A7 as passed, failed or blocked with revision, environment, evidence and remaining gaps. Apply the [review checklist](../../development/08-review.md) and require independent review and CI on the integrated commit before marking M1 complete. Do not claim the current simulator test run proves any new M1 behavior.
+
+## Wave D passed local acceptance
+
+Base `464cf57`, integrated code `9e0ed70`. On macOS arm64 with Node 26.10, Chromium and disposable PostgreSQL 18, a clean checkout passed `just setup` and `just verify`: 45 unit, 19 integration and 22 browser tests. No paid inference or shared development database was used.
+
+| ID | Local result | Evidence |
+| --- | --- | --- |
+| A1 | Passed | `first-run.spec.ts` held then aborted the initial status request. Separately, disconnecting the API's PostgreSQL connection after startup produced HTTP 503 and no form. Reconnecting and clicking Retry restored setup. |
+| A2 | Passed | `installation.test.ts` and `access.test.ts` covered invalid requests, two servers racing, rollback and lost replies. A second browser received 409 and returned to sign-in. |
+| A3 | Passed | `first-run.spec.ts` used real HTTP for setup, reload, logout, Back, sign-in and cookie loss. `access.test.ts` checked server-side expiry. A separate Chromium run restarted the API after logout and confirmed the original password still worked and setup stayed closed. |
+| A4 | Passed | `shell.spec.ts` exercised desktop and phone widths, 767/768, resize, keyboard and focus. A separate Chromium run at 200% zoom with scripted signed-in status reached Restore Defaults and returned focus on Escape without horizontal overflow. |
+| A5 | Passed | `preferences.spec.ts` used scripted access and real browser storage. French appeared in the sibling tab only after reload. Reset, blocked storage and independent profiles passed. |
+| A6 | Passed | `restart.test.ts` rejected repeat setup after restart. `installation.test.ts` repeated migrations and restored synthetic owner and installation records into a separate empty database. This checks record recovery, not an operational backup system. |
+| A7 | Passed | Both simulator smoke tests passed at `/simulator.html`. The clean checkout passed dependency checks across 119 modules. |
+
+Independent review caught a report-retention risk and a cleanup ordering bug. Disposable tests now use a synthetic proof. Development uses a random token in an owner-only temporary file. Cleanup attempts both server shutdowns even if file removal fails.
+
+**M1 sign-off remains open.** Require CI on the integrated revision and owner approval of the provisional account, branding, setup instructions, terms and landing page. Only Geist is bundled. Access forms are in English. Destination pages remain fixtures. See [first run](../../development/01-getting-started.md) and [test commands](../../development/03-testing.md).
