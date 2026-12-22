@@ -190,7 +190,7 @@ function DestinationLink({
         if (!destination.disabled) onSelect(destination);
       }}
       className={cn(
-        "flex h-8 items-center gap-2 rounded-md px-2 text-sm transition-colors outline-none",
+        "flex h-9 items-center gap-2 rounded-md px-2 text-sm transition-colors outline-none",
         "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring",
         rail && "size-8 justify-center px-0",
         active && "bg-sidebar-accent font-medium text-sidebar-accent-foreground",
