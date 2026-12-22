@@ -154,6 +154,10 @@ export const id: Dictionary = {
   "Provisional copy, pending approval": "Teks sementara, menunggu persetujuan",
   "Empty destination fixture": "Tujuan kosong (purwarupa)",
   "Not implemented": "Belum diimplementasikan",
+  "Page not found.": "Halaman tidak ditemukan.",
+  "The page you are looking for could not be found.":
+    "Halaman yang Anda cari tidak dapat ditemukan.",
+  "Go back home": "Kembali ke beranda",
   "No product content in M1. This page only checks navigation and layout.":
     "Belum ada konten produk di M1. Halaman ini hanya menguji navigasi dan tata letak.",
 };

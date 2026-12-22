@@ -5,9 +5,13 @@ import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { LayersIcon } from "lucide-react";
 import { Input, Label } from "../ui/index.ts";
-import { destinations } from "./destinations.tsx";
+import { destinations as routes } from "./destinations.tsx";
 import { Shell, type Destination } from "./index.ts";
 import "../ui/styles/theme.css";
+
+// Isolated M1 shell cases retain their query-based fixture navigation. Product
+// paths live only in the shared table, not in this stand-alone preview.
+const destinations = routes.map((route) => ({ ...route, href: `?destination=${route.id}` }));
 
 function Preview() {
   const [url, setUrl] = useState(() => new URL(location.href));

@@ -15,7 +15,7 @@ Setup installs the pinned pnpm under `.tools`, workspace dependencies from the l
 
 1. Run `just dev`. All worktrees share `smartex-dev`. The server applies pending migrations. Use `just e2e first-run.spec.ts` instead for a disposable installation.
 2. Open the printed browser address. On a fresh installation, the API terminal prints **a file path**, never the setup token. Open that private temporary file locally, copy its contents into Setup token and choose a new password of at least 12 characters. Never share the file or paste the token into a thread.
-3. Setup creates one owner. Sign out from the profile menu and sign back in with the same password. The shell shows placeholder pages. Open Preferences to change appearance or language.
+3. Setup creates one owner and opens Tasks at `/function/tasks`. Sign out from the profile menu and sign back in with the same password. The shell shows placeholder pages. Open Preferences to change appearance or language.
 4. Press Ctrl+C, then `just stop`. Normal shutdown removes the token file. Restarting before setup issues a new token. After setup, restart keeps the owner and does not issue another token.
 
 Keep this development stack on loopback. The separate simulator at `/simulator.html` and `/api/turns` remain unauthenticated and share a transcript. Use synthetic messages only. See the [research plan](../plan.md) for product decisions.

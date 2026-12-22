@@ -6,7 +6,8 @@ import { HttpRouter } from "effect/http";
 import { fireworks, Replies, scripted } from "@smartex/ai";
 import { database, history, installation, migrate, save } from "@smartex/database";
 import { question } from "@smartex/domain";
-import { accessApi, loopbackDevelopmentCookies, SetupToken } from "./access/index.ts";
+import { loopbackDevelopmentCookies, SetupToken } from "./access/index.ts";
+import { applicationApi } from "./api.ts";
 
 export async function start(
   dbPort: number,
@@ -24,19 +25,18 @@ export async function start(
     ),
   );
   try {
-    const { handleAccess, fresh } = await runtime.runPromise(
+    const { handleApi, fresh } = await runtime.runPromise(
       Effect.gen(function* () {
         yield* migrate;
         const fresh = (yield* installation)._tag === "Fresh";
-        const routes = yield* HttpRouter.toHttpEffect(accessApi);
-        const handleAccess = yield* NodeHttpServer.makeHandler(routes, { scope: runtime.scope });
-        return { handleAccess, fresh };
+        const routes = yield* HttpRouter.toHttpEffect(applicationApi);
+        const handleApi = yield* NodeHttpServer.makeHandler(routes, { scope: runtime.scope });
+        return { handleApi, fresh };
       }).pipe(Effect.provideService(Scope.Scope, runtime.scope)),
     );
     const server = createServer(async (req, res) => {
-      if (req.url?.startsWith("/api/auth/")) return handleAccess(req, res);
+      if (req.url !== "/api/turns") return handleApi(req, res);
       try {
-        if (req.url !== "/api/turns") return void res.writeHead(404).end();
         if (req.method === "GET") {
           const turns = await runtime.runPromise(history);
           res

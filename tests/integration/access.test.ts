@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { database, migrate } from "@smartex/database";
-import { AccessApi } from "@smartex/domain";
+import { ApplicationApi } from "@smartex/domain";
 import { Effect, Layer, Redacted, Ref } from "effect";
 import { Cookies, FetchHttpClient, HttpClient } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
@@ -88,7 +88,7 @@ const serve = (name: string, setupToken: string, cookies: Layer.Layer<SessionCoo
 const generatedClient = async (url: string) => {
   const jar = await Effect.runPromise(Ref.make<ReadonlyArray<Cookies.Cookie>>([]));
   const client = await Effect.runPromise(
-    HttpApiClient.make(AccessApi, {
+    HttpApiClient.make(ApplicationApi, {
       baseUrl: url,
       transformClient: (client) => HttpClient.withCookiesRef(client, jar),
     }).pipe(Effect.provide(FetchHttpClient.layer)),
@@ -139,12 +139,110 @@ class Browser {
 
 const setupBody = (token: string, password: string) => ({ token, password });
 
+test("the owner directory survives a restart and deletes only the chosen company", async () => {
+  await withDatabase("directory", async (name) => {
+    await run(name, migrate);
+    const first = await serve(name, TOKEN_A, loopbackDevelopmentCookies);
+    try {
+      const { client } = await generatedClient(first.url);
+      await expect(Effect.runPromise(client.companies.list())).rejects.toMatchObject({
+        _tag: "SignInRequired",
+      });
+      await Effect.runPromise(client.access.setup({ payload: setupBody(TOKEN_A, PASSWORD_A) }));
+      expect(await Effect.runPromise(client.companies.list())).toEqual([]);
+      for (const label of ["Zephyr  Studio", "Aurora"]) {
+        const created = await Effect.runPromise(
+          client.companies.create({ payload: { name: label } }),
+        );
+        expect(created).toEqual({ id: expect.any(Number), name: label });
+      }
+    } finally {
+      await first.close();
+    }
+    const second = await serve(name, TOKEN_B, loopbackDevelopmentCookies);
+    try {
+      const { client } = await generatedClient(second.url);
+      await Effect.runPromise(
+        client.access.login({ payload: { password: PASSWORD_A, termsAccepted: true } }),
+      );
+      const rows = await Effect.runPromise(client.companies.list());
+      expect(rows.map((row) => row.name)).toEqual(["Aurora", "Zephyr  Studio"]);
+      const params = { id: rows[1]!.id };
+      await Effect.runPromise(client.companies.remove({ params }));
+      await expect(Effect.runPromise(client.companies.remove({ params }))).rejects.toMatchObject({
+        _tag: "CompanyNotFound",
+      });
+      expect(await Effect.runPromise(client.companies.list())).toEqual([rows[0]]);
+      await Effect.runPromise(client.access.logout());
+      await expect(
+        Effect.runPromise(client.companies.remove({ params: { id: rows[0]!.id } })),
+      ).rejects.toMatchObject({ _tag: "SignInRequired" });
+    } finally {
+      await second.close();
+    }
+  });
+}, 30000);
+
+test("company names are validated and normalized duplicates race to one committed row", async () => {
+  await withDatabase("company", async (name) => {
+    await run(name, migrate);
+    const api = await serve(name, TOKEN_A, loopbackDevelopmentCookies);
+    try {
+      const owner = new Browser(api.url);
+      const create = (body: unknown) => owner.request("/api/companies", { body });
+      expect((await create({ name: "Example" })).status).toBe(401);
+      await owner.request("/api/auth/setup", { body: setupBody(TOKEN_A, PASSWORD_A) });
+      for (const body of [{ name: " \t " }, { name: "a\0b" }, { name: "Example", id: 4 }, {}]) {
+        expect((await create(body)).status).toBe(400);
+      }
+      for (const id of ["0", "-1", "1.5", "2147483648", "missing"]) {
+        expect((await owner.request(`/api/companies/${id}`, { method: "DELETE" })).status).toBe(
+          400,
+        );
+      }
+      const attempts = await Promise.all([
+        create({ name: "  North   Wind " }),
+        create({ name: "north\tWIND" }),
+      ]);
+      expect(attempts.map((r) => r.status).sort()).toEqual([201, 409]);
+      expect(await attempts.find((r) => r.status === 409)!.json()).toEqual({
+        _tag: "CompanyNameConflict",
+      });
+      const winner = await attempts.find((r) => r.status === 201)!.json();
+      expect(["North   Wind", "north\tWIND"]).toContain(winner.name);
+      expect(await withClient(name, (sql) => sql`SELECT id, name FROM companies`)).toEqual([
+        winner,
+      ]);
+      const wrongOrigin = await owner.request(`/api/companies/${winner.id}`, {
+        method: "DELETE",
+        headers: { origin: "https://other.example" },
+      });
+      expect(wrongOrigin.status).toBe(503);
+      const directory = await owner.request("/api/companies");
+      expect(directory.headers.get("cache-control")).toBe("no-store");
+      expect(await directory.json()).toEqual([winner]);
+      // The reference does not impose a name length limit. Use a non-repetitive
+      // value large enough to exceed a PostgreSQL B-tree entry even after compression.
+      const longName = Array.from({ length: 150 }, () => crypto.randomUUID()).join(" ");
+      expect((await create({ name: longName })).status).toBe(201);
+      expect((await create({ name: longName.toUpperCase() })).status).toBe(409);
+      await withClient(name, (sql) => sql`ALTER TABLE companies RENAME TO unavailable_companies`);
+      const failure = await owner.request("/api/companies");
+      expect(failure.status).toBe(503);
+      expect(await failure.json()).toEqual({ _tag: "AccessUnavailable" });
+    } finally {
+      await api.close();
+    }
+  });
+}, 30000);
+
 test("fresh migrations add session storage and repeat safely", async () => {
   await withDatabase("migrate", async (name) => {
     expect(await run(name, migrate)).toEqual([
       [1, "turns"],
       [2, "installation"],
       [3, "sessions"],
+      [4, "companies"],
     ]);
     expect(await run(name, migrate)).toEqual([]);
     expect(await counts(name)).toEqual({ owners: 0, installations: 0, sessions: 0 });

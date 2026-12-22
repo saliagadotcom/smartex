@@ -60,10 +60,16 @@ function Button({
       className={cn(buttonVariants({ variant, size }), className)}
       {...props}
     >
-      {busy && !asChild && (
-        <Loader2Icon aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
+      {asChild ? (
+        children
+      ) : (
+        <>
+          {busy && (
+            <Loader2Icon aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
+          )}
+          {children}
+        </>
       )}
-      {children}
     </Comp>
   );
 }

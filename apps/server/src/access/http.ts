@@ -1,15 +1,9 @@
 import { AccessApi, AccessUnavailable } from "@smartex/domain";
-import { Effect, Layer, Option } from "effect";
+import { Effect, Option } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 import { noStore } from "./cookies.ts";
 import * as access from "./service.ts";
-
-/**
- * The composable access routes for the application entrypoint. Wave D merges
- * `accessApi` into its routes and provides `SqlClient`, `SetupToken` and one
- * `SessionCookies` layer; nothing here reads the environment itself.
- */
 
 /**
  * Setup and sign-in have no session cookie yet, so SameSite cannot protect
@@ -27,13 +21,13 @@ const sameOrigin = Effect.gen(function* () {
   });
 });
 
-const guarded = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+export const guarded = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     if (!(yield* sameOrigin)) return yield* new AccessUnavailable();
     return yield* effect;
   });
 
-const respond = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.andThen(noStore, effect);
+export const respond = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.andThen(noStore, effect);
 
 export const AccessHandlers = HttpApiBuilder.group(AccessApi, "access", (handlers) =>
   handlers.handleAll({
@@ -51,5 +45,3 @@ export const AccessHandlers = HttpApiBuilder.group(AccessApi, "access", (handler
       ),
   }),
 );
-
-export const accessApi = HttpApiBuilder.layer(AccessApi).pipe(Layer.provide(AccessHandlers));

@@ -205,6 +205,11 @@ function DestinationLink({
       aria-current={active ? "page" : undefined}
       aria-disabled={destination.disabled || undefined}
       onClick={(event) => {
+        if (
+          !destination.disabled &&
+          (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+        )
+          return;
         event.preventDefault();
         if (!destination.disabled) onSelect(destination);
       }}

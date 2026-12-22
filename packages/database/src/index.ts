@@ -5,6 +5,7 @@ import type { Turn } from "@smartex/domain";
 
 export * from "./installation.ts";
 export * from "./session.ts";
+export * from "./companies.ts";
 
 export const database = (port: number, name = "smartex") =>
   PgClient.layer({
@@ -59,6 +60,16 @@ export const migrate = Migrator.make({})({
           revoked_at timestamptz,
           CONSTRAINT sessions_digest CHECK (digest ~ '^[0-9a-f]{64}$'),
           CONSTRAINT sessions_expires_after_creation CHECK (expires_at > created_at)
+        )
+      `;
+    }),
+    "004_companies": Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        CREATE TABLE companies (
+          id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+          name text NOT NULL CHECK (name = btrim(name) AND name <> ''),
+          name_key bytea NOT NULL UNIQUE
         )
       `;
     }),

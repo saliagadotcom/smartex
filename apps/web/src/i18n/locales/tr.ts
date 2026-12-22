@@ -154,6 +154,9 @@ export const tr: Dictionary = {
   "Provisional copy, pending approval": "Geçici metin, onay bekliyor",
   "Empty destination fixture": "Boş sayfa (taslak)",
   "Not implemented": "Uygulanmadı",
+  "Page not found.": "Sayfa bulunamadı.",
+  "The page you are looking for could not be found.": "Aradığınız sayfa bulunamadı.",
+  "Go back home": "Ana sayfaya dön",
   "No product content in M1. This page only checks navigation and layout.":
     "M1'de ürün içeriği yok. Bu sayfa yalnızca gezinmeyi ve yerleşimi denetler.",
 };

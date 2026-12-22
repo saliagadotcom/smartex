@@ -154,6 +154,9 @@ export const vi: Dictionary = {
   "Provisional copy, pending approval": "Nội dung tạm thời, đang chờ phê duyệt",
   "Empty destination fixture": "Điểm đến trống (bản mẫu)",
   "Not implemented": "Chưa triển khai",
+  "Page not found.": "Không tìm thấy trang.",
+  "The page you are looking for could not be found.": "Không tìm thấy trang bạn đang tìm kiếm.",
+  "Go back home": "Về trang chủ",
   "No product content in M1. This page only checks navigation and layout.":
     "Chưa có nội dung sản phẩm trong M1. Trang này chỉ kiểm tra điều hướng và bố cục.",
 };

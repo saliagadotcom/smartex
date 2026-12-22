@@ -1,6 +1,6 @@
 # SmartEx
 
-SmartEx is a TypeScript and Effect 4 rewrite of ARTEX. Start with the [M1 specifications and implementation plan](docs/implementation/m1/README.md). The [research plan](docs/plan.md) explains how to verify reference behavior.
+SmartEx is a TypeScript and Effect 4 rewrite of ARTEX. See [M1 first run](docs/implementation/m1/README.md) and [M2 navigation and companies](docs/implementation/m2/README.md). The [research plan](docs/plan.md) explains how to verify reference behavior.
 
 Run `just setup`, then `just verify`. `just dev` starts the local first-run flow, sign-in and application shell. Follow [first-run instructions](docs/development/01-getting-started.md) for the setup token. Destinations are placeholders. The separate development simulator needs no provider credentials.
 

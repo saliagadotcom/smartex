@@ -75,6 +75,7 @@ test("fresh migrations create empty setup storage and repeat safely", async () =
       [1, "turns"],
       [2, "installation"],
       [3, "sessions"],
+      [4, "companies"],
     ]);
     expect(await run(name, installation)).toEqual({ _tag: "Fresh" });
     expect(await run(name, initialOwner)).toEqual(Option.none());
@@ -330,6 +331,7 @@ test("a synthetic backup restores the same owner and installation identifiers", 
         [1, "turns"],
         [2, "installation"],
         [3, "sessions"],
+        [4, "companies"],
       ]);
       await withClient(restored, (sql) =>
         Effect.gen(function* () {

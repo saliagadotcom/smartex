@@ -62,8 +62,10 @@ export function AccessScreen({ entry, client, renderSignedIn, onRouteChange }: A
 
   const route = routeFor(model.view);
   useEffect(() => {
-    if (route !== undefined && route !== entry) onRouteChange?.(route);
-  }, [route, entry, onRouteChange]);
+    // Report resolved access even when the form kind already matches: a nested
+    // signed-out URL (including Back) still needs the canonical login URL.
+    if (route !== undefined) onRouteChange?.(route);
+  }, [route, onRouteChange]);
 
   if (model.view._tag === "SignedIn") {
     return (

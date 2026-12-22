@@ -155,6 +155,9 @@ export const es: Dictionary = {
   "Provisional copy, pending approval": "Texto provisional, pendiente de aprobación",
   "Empty destination fixture": "Destino vacío (maqueta)",
   "Not implemented": "No implementado",
+  "Page not found.": "Página no encontrada.",
+  "The page you are looking for could not be found.": "No se pudo encontrar la página que buscas.",
+  "Go back home": "Volver al inicio",
   "No product content in M1. This page only checks navigation and layout.":
     "Sin contenido de producto en M1. Esta página solo comprueba la navegación y el diseño.",
 };

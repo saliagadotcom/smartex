@@ -61,7 +61,7 @@ async function openPreferences(page: Page) {
 test("navigation density and preference sizing match the reviewed layouts", async ({ page }) => {
   await script(page);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/?destination=logs");
+  await page.goto("/system/logs");
   const nav = sidebar(page);
   const context = nav.getByRole("button", { name: /All companies/ });
   await context.click();
@@ -131,7 +131,7 @@ test("saved appearance and language reach the document before the app module run
 
   await navigation;
   await page.setViewportSize({ width: 1280, height: 900 });
-  await expect(page.getByRole("heading", { name: "Tableau de bord" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Tâches" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Vue d'ensemble" })).toBeVisible();
   await page.screenshot({ path: info.outputPath("french-dark-1280.png"), animations: "disabled" });
 });
@@ -142,7 +142,7 @@ test("preferences change the shell from its own popover and survive reload", asy
   await script(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Tasks" })).toBeVisible();
 
   const panel = await openPreferences(page);
   await expect(panel).toBeVisible();
@@ -206,16 +206,16 @@ test("a language change reloads this tab, persists, and leaves a clean profile i
   const sibling = await page.context().newPage();
   await script(sibling);
   await sibling.goto("/");
-  await expect(sibling.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await expect(sibling.getByRole("heading", { name: "Tasks" })).toBeVisible();
   const panel = await openPreferences(page);
   await panel.getByRole("combobox", { name: "Language" }).click();
   await page.getByRole("option", { name: "Français" }).click();
 
   await expect(page.locator("html")).toHaveAttribute("lang", "fr");
-  await expect(page.getByRole("heading", { name: "Tableau de bord" })).toBeVisible();
-  await expect(sibling.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Tâches" })).toBeVisible();
+  await expect(sibling.getByRole("heading", { name: "Tasks" })).toBeVisible();
   await sibling.reload();
-  await expect(sibling.getByRole("heading", { name: "Tableau de bord" })).toBeVisible();
+  await expect(sibling.getByRole("heading", { name: "Tâches" })).toBeVisible();
   await sibling.close();
   await expect(page.getByRole("button", { name: "Vue d'ensemble" })).toBeVisible();
   await expect(page.getByRole("banner").getByRole("button", { name: "Rechercher" })).toBeVisible();
@@ -229,12 +229,12 @@ test("a language change reloads this tab, persists, and leaves a clean profile i
   await expect(french.getByRole("combobox", { name: "Langue" })).toBeVisible();
   await french.getByRole("button", { name: "Restaurer les valeurs par défaut" }).click();
   // Restoring appearance leaves the language alone.
-  await expect(page.getByRole("heading", { name: "Tableau de bord" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Tâches" })).toBeVisible();
   await page.keyboard.press("Escape");
 
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("lang", "fr");
-  await expect(page.getByRole("heading", { name: "Tableau de bord" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Tâches" })).toBeVisible();
 
   const clean = await browser.newContext();
   try {
@@ -242,7 +242,7 @@ test("a language change reloads this tab, persists, and leaves a clean profile i
     await script(fresh);
     await fresh.goto("/");
     await expect(fresh.locator("html")).toHaveAttribute("lang", "en");
-    await expect(fresh.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+    await expect(fresh.getByRole("heading", { name: "Tasks" })).toBeVisible();
   } finally {
     await clean.close();
   }
@@ -254,7 +254,7 @@ test("the phone drawer hosts the same preferences and keeps navigation", async (
   await page.goto("/");
   const toggle = page.getByRole("banner").getByRole("button", { name: "Toggle navigation" });
   await expect(page.getByRole("complementary", { name: "Navigation" })).toBeHidden();
-  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Tasks" })).toBeVisible();
   await page.screenshot({ path: info.outputPath("shell-390.png"), animations: "disabled" });
 
   await toggle.click();
@@ -284,7 +284,7 @@ test("the phone drawer hosts the same preferences and keeps navigation", async (
 
   await navigation.getByRole("link", { name: "Tasks" }).click();
   await expect(navigation).toBeHidden();
-  await expect(page).toHaveURL((url) => url.searchParams.get("destination") === "tasks");
+  await expect(page).toHaveURL((url) => url.pathname === "/function/tasks");
   await expect(page.getByRole("heading", { name: "Tasks" })).toBeVisible();
   await expect(page.locator("html")).toHaveClass(/dark/);
 
@@ -318,7 +318,7 @@ test("blocked storage keeps the signed-in session and navigation working", async
   });
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Tasks" })).toBeVisible();
 
   const panel = await openPreferences(page);
   await panel.getByRole("radio", { name: "Dark" }).click();
@@ -331,7 +331,7 @@ test("blocked storage keeps the signed-in session and navigation working", async
 
   await sidebar(page).getByRole("link", { name: "Findings" }).click();
   await expect(page.getByRole("heading", { name: "Findings" })).toBeVisible();
-  await expect(page).toHaveURL((url) => url.searchParams.get("destination") === "findings");
+  await expect(page).toHaveURL((url) => url.pathname === "/function/findings");
 
   // A denied language write still reloads the tab; the choice falls back to the
   // browser language instead of breaking the page.
@@ -353,8 +353,9 @@ test("sign-out returns to sign-in, Back never restores the shell, and a lost rep
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
   const nav = sidebar(page);
-  await nav.getByRole("link", { name: "Tasks" }).click();
-  await expect(page.getByRole("heading", { name: "Tasks" })).toBeVisible();
+  // Tasks is already selected; choose another page to create a Back entry.
+  await nav.getByRole("link", { name: "Dashboard" }).click();
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
 
   await nav.getByRole("button", { name: /SmartEx/ }).click();
   await page
@@ -367,6 +368,7 @@ test("sign-out returns to sign-in, Back never restores the shell, and a lost rep
   await expect(page).toHaveURL((url) => url.pathname === "/login");
 
   await page.goBack();
+  await expect(page).toHaveURL((url) => url.pathname === "/login");
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await expect(page.getByLabel("Password")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Tasks" })).toHaveCount(0);
@@ -377,7 +379,7 @@ test("sign-out returns to sign-in, Back never restores the shell, and a lost rep
   await page.getByLabel("Password").fill("synthetic-only");
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Tasks" })).toBeVisible();
   await page.route("**/api/auth/logout", (route) => route.abort());
   await sidebar(page)
     .getByRole("button", { name: /SmartEx/ })
@@ -411,8 +413,8 @@ test("scripted setup and rejected sign-in drive the generated client", async ({ 
   await page.getByLabel("New password").fill("synthetic-only");
   await page.getByLabel("Confirm password").fill("synthetic-only");
   await page.getByRole("button", { name: "Set password and sign in" }).click();
-  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
-  await expect(page).toHaveURL((url) => url.pathname === "/");
+  await expect(page.getByRole("heading", { name: "Tasks" })).toBeVisible();
+  await expect(page).toHaveURL((url) => url.pathname === "/function/tasks");
   expect(setupBody).toEqual({ token: "synthetic-token", password: "synthetic-only" });
 
   await page.unrouteAll({ behavior: "ignoreErrors" });
@@ -431,6 +433,6 @@ test("scripted setup and rejected sign-in drive the generated client", async ({ 
 
   await page.route("**/api/auth/login", (route) => reply(route, { status: 200, body: signedIn }));
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
-  await expect(page).toHaveURL((url) => url.pathname === "/");
+  await expect(page.getByRole("heading", { name: "Tasks" })).toBeVisible();
+  await expect(page).toHaveURL((url) => url.pathname === "/function/tasks");
 });

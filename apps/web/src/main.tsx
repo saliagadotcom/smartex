@@ -2,7 +2,7 @@ import { RegistryProvider } from "@effect/atom-react";
 import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AccessApi } from "@smartex/domain";
 import { LayersIcon } from "lucide-react";
@@ -15,6 +15,7 @@ import {
 import { bootstrapLocale, useI18n } from "./i18n/index.ts";
 import { bootstrapAppearance, PreferenceFields, useAppearance } from "./preferences/index.ts";
 import { destinations, Shell, type Destination } from "./shell/index.ts";
+import { Button } from "./ui/index.ts";
 import "./ui/styles/theme.css";
 import "./preferences/styles.css";
 
@@ -40,30 +41,34 @@ const client: AccessClient = await Effect.runPromise(
   ),
 );
 
-/** `/setup` is the only distinct entry URL; everything else starts at sign-in. */
-const entry: AccessRoute = location.pathname === "/setup" ? "setup" : "login";
+const homeHref = destinations.find((destination) => destination.id === "tasks")!.href;
 
 function App() {
-  const [route, setRoute] = useState<AccessRoute>(entry);
+  const [path, setPath] = useState(() => location.pathname);
+  const navigate = useCallback((href: string, replace = false) => {
+    if (replace) history.replaceState(null, "", href);
+    else if (location.pathname !== href) history.pushState(null, "", href);
+    setPath(location.pathname);
+  }, []);
+  useEffect(() => {
+    const update = () => setPath(location.pathname);
+    window.addEventListener("popstate", update);
+    return () => window.removeEventListener("popstate", update);
+  }, []);
+  const accessRoute = useCallback(
+    (next: AccessRoute) => {
+      const canonical = next === "setup" ? "/setup" : "/login";
+      if (path !== canonical || location.search || location.hash) navigate(canonical, true);
+    },
+    [navigate, path],
+  );
   return (
     <AccessScreen
-      entry={route}
+      entry={path.replace(/\/$/, "") === "/setup" ? "setup" : "login"}
       client={client}
-      onRouteChange={(next) => {
-        const path = next === "setup" ? "/setup" : "/login";
-        if (location.pathname !== path) history.replaceState(null, "", path + location.search);
-        setRoute(next);
-      }}
+      onRouteChange={accessRoute}
       renderSignedIn={({ displayName, signOut }) => (
-        <SignedIn
-          displayName={displayName}
-          onSignOut={() => {
-            // Sign-out returns to the sign-in URL, so a later Back cannot land
-            // on a destination while the shell is closed.
-            history.replaceState(null, "", "/login");
-            signOut();
-          }}
-        />
+        <SignedIn displayName={displayName} path={path} navigate={navigate} onSignOut={signOut} />
       )}
     />
   );
@@ -71,35 +76,64 @@ function App() {
 
 function SignedIn({
   displayName,
+  path,
+  navigate,
   onSignOut,
 }: {
   readonly displayName: string;
+  readonly path: string;
+  readonly navigate: (href: string, replace?: boolean) => void;
   readonly onSignOut: () => void;
 }) {
   const { t } = useI18n();
   const { appearance } = useAppearance();
-  const [href, setHref] = useState(() => window.location.href);
-
-  // A signed-in visitor belongs at `/`; `/login` and `/setup` only host access.
+  const normalizedPath = path.replace(/\/$/, "");
+  const accessEntry =
+    normalizedPath === "" || normalizedPath === "/login" || normalizedPath === "/setup";
   useEffect(() => {
-    if (location.pathname === "/") return;
-    history.replaceState(null, "", `/${location.search}`);
-    setHref(window.location.href);
-  }, []);
-
-  useEffect(() => {
-    const update = () => setHref(window.location.href);
-    window.addEventListener("popstate", update);
-    return () => window.removeEventListener("popstate", update);
-  }, []);
+    if (accessEntry) navigate(homeHref, true);
+  }, [accessEntry, navigate]);
 
   const items: Destination[] = destinations.map((destination) => ({
     ...destination,
     group: t(destination.group),
     label: t(destination.label),
   }));
-  const requested = new URL(href).searchParams.get("destination");
-  const active = items.find((destination) => destination.id === requested) ?? items[0]!;
+  const active = items.find(
+    (destination) => destination.href === (accessEntry ? homeHref : normalizedPath),
+  );
+
+  if (!active) {
+    return (
+      <main className="grid min-h-dvh place-items-center bg-background p-6 text-foreground">
+        <div className="flex flex-col items-center space-y-2 text-center">
+          <h1 className="text-2xl font-semibold">{t("Page not found.")}</h1>
+          <p className="text-muted-foreground">
+            {t("The page you are looking for could not be found.")}
+          </p>
+          <Button asChild variant="outline">
+            <a
+              href={homeHref}
+              onClick={(event) => {
+                if (
+                  event.button !== 0 ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                )
+                  return;
+                event.preventDefault();
+                navigate(homeHref, true);
+              }}
+            >
+              {t("Go back home")}
+            </a>
+          </Button>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <Shell
@@ -112,10 +146,7 @@ function SignedIn({
       account={{ name: displayName, detail: t("Owner") }}
       destinations={items}
       activeHref={active.href}
-      onNavigate={(destination) => {
-        history.pushState(null, "", destination.href);
-        setHref(window.location.href);
-      }}
+      onNavigate={(destination) => navigate(destination.href)}
       onSignOut={onSignOut}
       preferences={<PreferenceFields />}
       collapseMode={appearance.sidebarCollapsible}

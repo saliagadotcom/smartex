@@ -44,6 +44,11 @@ test("a new operator token after restart cannot reopen setup", async () => {
     expect(first.fresh).toBe(true);
     const created = await post(first.url, "setup", { token: "synthetic-first", password });
     expect(created.status).toBe(201);
+    const directory = await fetch(`${first.url}/api/companies`, {
+      headers: { Cookie: created.headers.get("set-cookie")!.split(";")[0]! },
+    });
+    expect(directory.status).toBe(200);
+    expect(await directory.json()).toEqual([]);
   } finally {
     await first.close();
   }

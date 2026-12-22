@@ -145,6 +145,9 @@ export const zhCN: Dictionary = {
   "Provisional copy, pending approval": "临时文案，等待批准",
   "Empty destination fixture": "空白目标页面（示例）",
   "Not implemented": "尚未实现",
+  "Page not found.": "页面未找到。",
+  "The page you are looking for could not be found.": "找不到您要查找的页面。",
+  "Go back home": "返回首页",
   "No product content in M1. This page only checks navigation and layout.":
     "M1 中没有产品内容。此页面仅用于检查导航和布局。",
 };

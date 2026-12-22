@@ -155,6 +155,10 @@ export const fr: Dictionary = {
   "Provisional copy, pending approval": "Texte provisoire, en attente d'approbation",
   "Empty destination fixture": "Destination vide (maquette)",
   "Not implemented": "Non implémenté",
+  "Page not found.": "Page introuvable.",
+  "The page you are looking for could not be found.":
+    "La page que vous recherchez est introuvable.",
+  "Go back home": "Retour à l’accueil",
   "No product content in M1. This page only checks navigation and layout.":
     "Aucun contenu produit dans M1. Cette page sert uniquement à vérifier la navigation et la mise en page.",
 };

@@ -145,6 +145,9 @@ export const zhTW: Dictionary = {
   "Provisional copy, pending approval": "暫定文案，待核准",
   "Empty destination fixture": "空白目標頁面（範例）",
   "Not implemented": "尚未實作",
+  "Page not found.": "找不到頁面。",
+  "The page you are looking for could not be found.": "找不到您要尋找的頁面。",
+  "Go back home": "返回首頁",
   "No product content in M1. This page only checks navigation and layout.":
     "M1 尚無產品內容。此頁面僅用於檢查導覽與版面配置。",
 };

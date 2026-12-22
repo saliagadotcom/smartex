@@ -155,6 +155,10 @@ export const ptBR: Dictionary = {
   "Provisional copy, pending approval": "Texto provisório, aguardando aprovação",
   "Empty destination fixture": "Destino vazio (protótipo)",
   "Not implemented": "Não implementado",
+  "Page not found.": "Página não encontrada.",
+  "The page you are looking for could not be found.":
+    "A página que você procura não foi encontrada.",
+  "Go back home": "Voltar ao início",
   "No product content in M1. This page only checks navigation and layout.":
     "Sem conteúdo de produto no M1. Esta página só verifica a navegação e o layout.",
 };
