@@ -20,6 +20,9 @@ importers:
       '@smartex/ai':
         specifier: workspace:*
         version: link:packages/ai
+      '@smartex/database':
+        specifier: workspace:*
+        version: link:packages/database
       '@smartex/domain':
         specifier: workspace:*
         version: link:packages/domain

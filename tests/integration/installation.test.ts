@@ -10,7 +10,7 @@ import {
   InstallationInconsistent,
   migrate,
   save,
-} from "../../packages/database/src/index.ts";
+} from "@smartex/database";
 
 const port = Number(process.env.DB_PORT);
 if (!Number.isInteger(port) || port <= 0)
@@ -242,6 +242,11 @@ test("inconsistent records fail closed instead of reporting a fresh installation
     const error = failureOf(orphan);
     expect(error).toBeInstanceOf(InstallationInconsistent);
     expect((error as { reason?: string }).reason).toBe("ownerWithoutInstallation");
+    const attemptedSetup = await run(
+      name,
+      Effect.exit(initialize({ displayName: "New owner", passwordHash: HASH_B })),
+    );
+    expect(failureOf(attemptedSetup)).toBeInstanceOf(InstallationInconsistent);
     expect(
       Exit.isFailure(
         await Effect.runPromise(

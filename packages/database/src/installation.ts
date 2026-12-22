@@ -160,6 +160,8 @@ export const initialize = Effect.fn("initialize")(function* (raw: InitializeInpu
   const sql = yield* SqlClient.SqlClient;
   return yield* sql.withTransaction(
     Effect.gen(function* () {
+      const current = yield* installation;
+      if (current._tag === "Initialized") return yield* new AlreadyInitialized();
       const [ownerRow] = yield* sql<Record<string, unknown>>`
         INSERT INTO owners (display_name, password_hash)
         VALUES (${input.displayName}, ${input.passwordHash})
