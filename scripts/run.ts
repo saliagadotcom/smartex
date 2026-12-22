@@ -77,7 +77,13 @@ try {
       web = await createServer({
         root: "apps/web",
         cacheDir: test ? `${output}/vite` : undefined,
-        server: { host: "127.0.0.1", port: 5173, strictPort: !test, proxy: { "/api": target } },
+        server: {
+          host: "127.0.0.1",
+          port: 5173,
+          strictPort: !test,
+          // Preserve the browser-facing Host for the access API's Origin check.
+          proxy: { "/api": { target, changeOrigin: false } },
+        },
       });
       await web.listen();
       process.env.BASE_URL = web.resolvedUrls!.local[0]!;
