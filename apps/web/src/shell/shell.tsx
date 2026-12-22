@@ -220,7 +220,7 @@ function Shell({
             </header>
             <main
               className={cn(
-                "flex-1 px-4 py-6 md:px-6",
+                "flex-1 p-4 md:p-6",
                 contentLayout === "centered" && "mx-auto w-full max-w-4xl",
               )}
             >

@@ -35,6 +35,7 @@ function Segmented<T extends string>({
       </span>
       <ToggleGroup
         type="single"
+        size="sm"
         variant="outline"
         value={value}
         aria-labelledby={id}
@@ -100,7 +101,7 @@ export function PreferenceFields({ titleId }: PreferenceFieldsProps) {
   ] as const;
 
   return (
-    <div className="flex flex-col gap-5 p-3">
+    <div className="flex flex-col gap-5 p-2.5">
       <div className="space-y-1.5">
         <h2 id={`${id}-title`} className="text-sm leading-none font-medium">
           {t("Preferences")}
@@ -120,7 +121,10 @@ export function PreferenceFields({ titleId }: PreferenceFieldsProps) {
               if (value) changeLocale(value as Locale);
             }}
           >
-            <SelectTrigger id={`${id}-language`} className="h-8 w-full text-xs">
+            <SelectTrigger
+              id={`${id}-language`}
+              className="h-7 w-full rounded-md text-xs md:focus:border-ring md:focus:ring-3 md:focus:ring-ring/50"
+            >
               <SelectValue placeholder={t("Language")} />
             </SelectTrigger>
             <SelectContent>
@@ -145,7 +149,7 @@ export function PreferenceFields({ titleId }: PreferenceFieldsProps) {
               if (value) update({ preset: value as Appearance["preset"] });
             }}
           >
-            <SelectTrigger id={`${id}-preset`} className="h-8 w-full text-xs">
+            <SelectTrigger id={`${id}-preset`} className="h-7 w-full rounded-md text-xs">
               <SelectValue placeholder={t("Preset")} />
             </SelectTrigger>
             <SelectContent>
@@ -178,7 +182,7 @@ export function PreferenceFields({ titleId }: PreferenceFieldsProps) {
               if (value) update({ font: value as Appearance["font"] });
             }}
           >
-            <SelectTrigger id={`${id}-font`} className="h-8 w-full text-xs">
+            <SelectTrigger id={`${id}-font`} className="h-7 w-full rounded-md text-xs">
               <SelectValue placeholder={t("Select font")} />
             </SelectTrigger>
             <SelectContent>

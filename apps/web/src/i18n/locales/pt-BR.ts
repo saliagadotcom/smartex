@@ -1,6 +1,68 @@
+import { accessCopy } from "../access.ts";
 import type { Dictionary } from "../dictionary.ts";
 
 export const ptBR: Dictionary = {
+  "Set initial password": "Definir senha inicial",
+  [accessCopy.setup]:
+    "É a primeira vez que você usa o SmartEx? Insira o token de configuração e escolha uma senha com pelo menos 12 caracteres.",
+  "Setup token": "Token de configuração",
+  "Enter the setup token": "Insira o token de configuração",
+  "New password": "Nova senha",
+  "At least 12 characters": "Pelo menos 12 caracteres",
+  "Confirm password": "Confirmar senha",
+  "Enter the password again": "Digite a senha novamente",
+  "Set password and sign in": "Definir senha e entrar",
+  [accessCopy.hint]:
+    "Esta instalação é configurada uma única vez. Copie o token do arquivo privado cujo caminho aparece no terminal da API. O token nunca aparece nos logs. O SmartEx não armazena senhas em texto simples.",
+  "Enter the setup token.": "Insira o token de configuração.",
+  "Use at least 12 characters.": "Use pelo menos 12 caracteres.",
+  "The passwords do not match.": "As senhas não coincidem.",
+  "That setup token was rejected. Check the token and try again.":
+    "O token de configuração foi rejeitado. Verifique o token e tente novamente.",
+  "The service rejected that password. Check the length and try again.":
+    "O serviço rejeitou essa senha. Verifique o número de caracteres e tente novamente.",
+  "The service is unavailable. Try again.": "O serviço está indisponível. Tente novamente.",
+  "Checking access": "Verificando acesso",
+  [accessCopy.checking]:
+    "O SmartEx está consultando o estado da instalação. A configuração fica oculta até que o serviço confirme o estado.",
+  "Checking installation state": "Verificando o estado da instalação",
+  "Cannot confirm initialization state": "Não foi possível confirmar o estado da inicialização",
+  [accessCopy.outage]:
+    "O serviço ou o banco de dados está temporariamente indisponível. Para evitar a substituição de uma senha existente, a configuração permanecerá bloqueada até que o SmartEx consiga consultar o estado da instalação.",
+  "Service unavailable": "Serviço indisponível",
+  "Sign in": "Entrar",
+  [accessCopy.welcome]:
+    "Que bom ter você de volta! Digite sua senha para continuar usando o SmartEx.",
+  Username: "Nome de usuário",
+  Password: "Senha",
+  "Enter your password": "Digite sua senha",
+  "Sign-in failed. Check the password and try again.":
+    "Falha ao entrar. Verifique a senha e tente novamente.",
+  "Sign-in did not finish. Try again.": "O login não foi concluído. Tente novamente.",
+  "Cannot reach the service to check sign-in status.":
+    "Não foi possível acessar o serviço para verificar o estado da sessão.",
+  "You are signed out.": "Você saiu da conta.",
+  [accessCopy.localExit]:
+    "A sessão foi encerrada neste navegador. O servidor não confirmou o encerramento da sessão.",
+  [accessCopy.agreement]: "Li e aceito os Termos de Uso",
+  "I have read and agree to": "Li e aceito os",
+  "Terms of Use": "Termos de Uso",
+  "Terms of Use text": "Texto dos Termos de Uso",
+  [accessCopy.review]:
+    "Termos provisórios para análise. O aceite é registrado apenas neste formulário.",
+  [accessCopy.scope]:
+    "Estes termos são provisórios e aguardam a aprovação do proprietário. Eles descrevem apenas como esta instalação gerencia o acesso.",
+  [accessCopy.owner]:
+    "O SmartEx funciona em uma única instalação com um único proprietário. O token de configuração comprova o controle da instalação e é exibido uma única vez em um canal protegido do operador.",
+  [accessCopy.password]:
+    "A senha do proprietário é armazenada como um hash unidirecional. O SmartEx nunca volta a exibi-la nem a grava em logs, URLs, dados de análise ou no armazenamento do navegador.",
+  [accessCopy.signOut]:
+    "Ao sair, os dados privados da visualização são apagados deste navegador. As preferências de aparência e idioma ficam apenas no navegador e não são incluídas nos backups do servidor.",
+  [accessCopy.preview]:
+    "Substitua este texto pelos termos aprovados antes de solicitar o aceite no primeiro uso. Esta prévia registra o aceite apenas no formulário.",
+  Close: "Fechar",
+  Cancel: "Cancelar",
+  Agree: "Aceitar",
   Preferences: "Preferências",
   "Customize your dashboard layout preferences.":
     "Personalize as preferências de layout do painel.",
@@ -42,7 +104,7 @@ export const ptBR: Dictionary = {
   Workspace: "Espaço de trabalho",
   Evidence: "Evidência",
   Traffic: "Tráfego",
-  Browser: "Browser",
+  Browser: "Navegador",
   "Tool Execution": "Execução da ferramenta",
   "LLM Recording": "Gravação de LLM",
   "AI & Tools": "IA e ferramentas",
@@ -51,6 +113,15 @@ export const ptBR: Dictionary = {
   Skill: "Habilidade",
   Tools: "Ferramentas",
   MCP: "MCP",
+  Guardrails: "Proteções",
+  "Interception Rules": "Regras de interceptação",
+  "Asset Interception": "Interceptação de ativos",
+  "Approval Records": "Registros de aprovação",
+  Administration: "Administração",
+  Notifications: "Notificações",
+  "Chat bot": "Robô de conversa",
+  Logs: "Registros",
+  "System Settings": "Configurações do sistema",
   Profile: "Perfil",
   "Sign out": "Sair",
   "System logs": "Logs do sistema",

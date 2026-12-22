@@ -134,7 +134,9 @@ function DestinationFixture({ destination }: { readonly destination: Destination
   return (
     <div className="space-y-6">
       <header className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight">{destination.label}</h1>
+        <h1 className="text-xl font-semibold tracking-tight md:text-2xl">
+          {destination.id === "logs" ? t("System logs") : destination.label}
+        </h1>
         <p className="text-sm text-muted-foreground">{t("Empty destination fixture")}</p>
       </header>
       <div

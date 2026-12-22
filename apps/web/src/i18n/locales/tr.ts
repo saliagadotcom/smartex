@@ -1,6 +1,68 @@
+import { accessCopy } from "../access.ts";
 import type { Dictionary } from "../dictionary.ts";
 
 export const tr: Dictionary = {
+  "Set initial password": "İlk parolayı belirleyin",
+  [accessCopy.setup]:
+    "SmartEx’i ilk kez mi kullanıyorsunuz? Kurulum belirtecini girin, ardından en az 12 karakterlik bir parola seçin.",
+  "Setup token": "Kurulum belirteci",
+  "Enter the setup token": "Kurulum belirtecini girin",
+  "New password": "Yeni parola",
+  "At least 12 characters": "En az 12 karakter",
+  "Confirm password": "Parolayı doğrulayın",
+  "Enter the password again": "Parolayı tekrar girin",
+  "Set password and sign in": "Parolayı belirle ve oturum aç",
+  [accessCopy.hint]:
+    "Bu sistem yalnızca bir kez kurulur. API terminalinde yolu gösterilen özel dosyadan belirteci kopyalayın. Belirteç günlüklerde asla görünmez. SmartEx parolaları açık metin olarak saklamaz.",
+  "Enter the setup token.": "Kurulum belirtecini girin.",
+  "Use at least 12 characters.": "En az 12 karakter kullanın.",
+  "The passwords do not match.": "Parolalar eşleşmiyor.",
+  "That setup token was rejected. Check the token and try again.":
+    "Kurulum belirteci reddedildi. Belirteci kontrol edip yeniden deneyin.",
+  "The service rejected that password. Check the length and try again.":
+    "Hizmet bu parolayı reddetti. Uzunluğunu kontrol edip yeniden deneyin.",
+  "The service is unavailable. Try again.": "Hizmet kullanılamıyor. Yeniden deneyin.",
+  "Checking access": "Erişim kontrol ediliyor",
+  [accessCopy.checking]:
+    "SmartEx kurulum durumunu okuyor. Hizmet durumu doğrulayana kadar kurulum ekranı gizli kalır.",
+  "Checking installation state": "Kurulum durumu kontrol ediliyor",
+  "Cannot confirm initialization state": "İlk kurulum durumu doğrulanamıyor",
+  [accessCopy.outage]:
+    "Hizmet veya veritabanı geçici olarak kullanılamıyor. Mevcut parolanın üzerine yazılmaması için SmartEx kurulum durumunu okuyabilene kadar kurulum kapalı kalır.",
+  "Service unavailable": "Hizmet kullanılamıyor",
+  "Sign in": "Oturum aç",
+  [accessCopy.welcome]:
+    "Tekrar hoş geldiniz. SmartEx’i kullanmaya devam etmek için parolanızı girin.",
+  Username: "Kullanıcı adı",
+  Password: "Parola",
+  "Enter your password": "Parolanızı girin",
+  "Sign-in failed. Check the password and try again.":
+    "Oturum açılamadı. Parolayı kontrol edip yeniden deneyin.",
+  "Sign-in did not finish. Try again.": "Oturum açma işlemi tamamlanamadı. Yeniden deneyin.",
+  "Cannot reach the service to check sign-in status.":
+    "Oturum durumunu kontrol etmek için hizmete ulaşılamıyor.",
+  "You are signed out.": "Oturumunuz kapatıldı.",
+  [accessCopy.localExit]:
+    "Bu tarayıcıdaki oturumunuz kapatıldı. Sunucu oturumun kapatıldığını doğrulamadı.",
+  [accessCopy.agreement]: "Kullanım Koşullarını okudum ve kabul ediyorum",
+  "I have read and agree to": "Okudum ve kabul ediyorum:",
+  "Terms of Use": "Kullanım Koşulları",
+  "Terms of Use text": "Kullanım Koşulları metni",
+  [accessCopy.review]:
+    "İncelenmek üzere hazırlanmış geçici koşullar. Onayınız yalnızca bu forma kaydedilir.",
+  [accessCopy.scope]:
+    "Bu koşullar geçicidir ve sistem sahibinin onayını beklemektedir. Yalnızca bu sistemde erişimin nasıl yönetildiğini açıklar.",
+  [accessCopy.owner]:
+    "SmartEx tek bir sistemde tek bir sahiple çalışır. Kurulum belirteci bu sistemin denetiminin sizde olduğunu kanıtlar ve korumalı bir operatör kanalı üzerinden yalnızca bir kez gösterilir.",
+  [accessCopy.password]:
+    "Sistem sahibinin parolası tek yönlü bir özet olarak saklanır. SmartEx parolayı bir daha göstermez; günlüklere, URL’lere, analiz verilerine veya tarayıcı depolama alanına asla yazmaz.",
+  [accessCopy.signOut]:
+    "Oturumu kapatmak bu tarayıcıdaki özel görünüm verilerini temizler. Görünüm ve dil tercihleri yalnızca tarayıcıda kalır ve sunucu yedeklerine dahil edilmez.",
+  [accessCopy.preview]:
+    "İlk çalıştırmada onay istemeden önce bu metni onaylanmış koşullarla değiştirin. Bu önizlemede onay yalnızca forma kaydedilir.",
+  Close: "Kapat",
+  Cancel: "İptal",
+  Agree: "Kabul et",
   Preferences: "Tercihler",
   "Customize your dashboard layout preferences.": "Panonun görünüm tercihlerini özelleştirin.",
   Language: "Dil",
@@ -50,6 +112,15 @@ export const tr: Dictionary = {
   Skill: "Beceri",
   Tools: "Araçlar",
   MCP: "MCP",
+  Guardrails: "Güvenlik önlemleri",
+  "Interception Rules": "Durdurma kuralları",
+  "Asset Interception": "Varlık engelleme",
+  "Approval Records": "Onay kayıtları",
+  Administration: "Yönetim",
+  Notifications: "Bildirimler",
+  "Chat bot": "Sohbet botu",
+  Logs: "Günlükler",
+  "System Settings": "Sistem ayarları",
   Profile: "Profil",
   "Sign out": "Çıkış yap",
   "System logs": "Sistem günlükleri",

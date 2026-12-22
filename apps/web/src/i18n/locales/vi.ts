@@ -1,6 +1,67 @@
+import { accessCopy } from "../access.ts";
 import type { Dictionary } from "../dictionary.ts";
 
 export const vi: Dictionary = {
+  "Set initial password": "Đặt mật khẩu ban đầu",
+  [accessCopy.setup]:
+    "Lần đầu sử dụng SmartEx? Hãy nhập mã thiết lập rồi chọn mật khẩu có ít nhất 12 ký tự.",
+  "Setup token": "Mã thiết lập",
+  "Enter the setup token": "Nhập mã thiết lập",
+  "New password": "Mật khẩu mới",
+  "At least 12 characters": "Ít nhất 12 ký tự",
+  "Confirm password": "Xác nhận mật khẩu",
+  "Enter the password again": "Nhập lại mật khẩu",
+  "Set password and sign in": "Đặt mật khẩu và đăng nhập",
+  [accessCopy.hint]:
+    "Bạn chỉ cần thiết lập một lần cho bản cài đặt này. Sao chép mã từ tệp riêng tư theo đường dẫn hiển thị trong cửa sổ dòng lệnh của API. Mã không bao giờ xuất hiện trong nhật ký. SmartEx không lưu mật khẩu dưới dạng văn bản thuần túy.",
+  "Enter the setup token.": "Hãy nhập mã thiết lập.",
+  "Use at least 12 characters.": "Hãy dùng ít nhất 12 ký tự.",
+  "The passwords do not match.": "Mật khẩu không khớp.",
+  "That setup token was rejected. Check the token and try again.":
+    "Mã thiết lập bị từ chối. Hãy kiểm tra mã rồi thử lại.",
+  "The service rejected that password. Check the length and try again.":
+    "Dịch vụ đã từ chối mật khẩu này. Hãy kiểm tra độ dài rồi thử lại.",
+  "The service is unavailable. Try again.": "Dịch vụ không khả dụng. Hãy thử lại.",
+  "Checking access": "Đang kiểm tra quyền truy cập",
+  [accessCopy.checking]:
+    "SmartEx đang đọc trạng thái cài đặt. Màn hình thiết lập sẽ ẩn cho đến khi dịch vụ xác nhận trạng thái này.",
+  "Checking installation state": "Đang kiểm tra trạng thái cài đặt",
+  "Cannot confirm initialization state": "Không thể xác nhận trạng thái khởi tạo",
+  [accessCopy.outage]:
+    "Dịch vụ hoặc cơ sở dữ liệu tạm thời không khả dụng. Để tránh ghi đè mật khẩu hiện có, chức năng thiết lập sẽ bị khóa cho đến khi SmartEx đọc được trạng thái cài đặt.",
+  "Service unavailable": "Dịch vụ không khả dụng",
+  "Sign in": "Đăng nhập",
+  [accessCopy.welcome]: "Chào mừng bạn trở lại. Hãy nhập mật khẩu để tiếp tục sử dụng SmartEx.",
+  Username: "Tên người dùng",
+  Password: "Mật khẩu",
+  "Enter your password": "Nhập mật khẩu của bạn",
+  "Sign-in failed. Check the password and try again.":
+    "Đăng nhập thất bại. Hãy kiểm tra mật khẩu rồi thử lại.",
+  "Sign-in did not finish. Try again.": "Quá trình đăng nhập chưa hoàn tất. Hãy thử lại.",
+  "Cannot reach the service to check sign-in status.":
+    "Không thể kết nối với dịch vụ để kiểm tra trạng thái đăng nhập.",
+  "You are signed out.": "Bạn đã đăng xuất.",
+  [accessCopy.localExit]:
+    "Bạn đã đăng xuất trên trình duyệt này. Máy chủ chưa xác nhận việc đăng xuất.",
+  [accessCopy.agreement]: "Tôi đã đọc và đồng ý với Điều khoản sử dụng",
+  "I have read and agree to": "Tôi đã đọc và đồng ý với",
+  "Terms of Use": "Điều khoản sử dụng",
+  "Terms of Use text": "Nội dung điều khoản sử dụng",
+  [accessCopy.review]:
+    "Điều khoản tạm thời để xem xét. Việc đồng ý chỉ được ghi nhận trong biểu mẫu này.",
+  [accessCopy.scope]:
+    "Các điều khoản này chỉ là tạm thời và đang chờ chủ sở hữu phê duyệt. Nội dung chỉ mô tả cách bản cài đặt này quản lý quyền truy cập.",
+  [accessCopy.owner]:
+    "SmartEx chạy trên một bản cài đặt với một chủ sở hữu duy nhất. Mã thiết lập chứng minh quyền kiểm soát bản cài đặt và chỉ hiển thị một lần qua kênh được bảo vệ của người vận hành.",
+  [accessCopy.password]:
+    "Mật khẩu của chủ sở hữu được lưu dưới dạng giá trị băm một chiều. SmartEx không bao giờ hiển thị lại mật khẩu hoặc ghi mật khẩu vào nhật ký, URL, dữ liệu phân tích hay bộ nhớ trình duyệt.",
+  [accessCopy.signOut]:
+    "Khi bạn đăng xuất, trạng thái hiển thị riêng tư trên trình duyệt này sẽ bị xóa. Tùy chọn giao diện và ngôn ngữ chỉ được lưu trong trình duyệt, không nằm trong bản sao lưu của máy chủ.",
+  [accessCopy.preview]:
+    "Hãy thay văn bản này bằng các điều khoản đã được phê duyệt trước khi yêu cầu người dùng chấp nhận vào lần chạy đầu tiên. Bản xem trước này chỉ ghi nhận sự đồng ý trong biểu mẫu.",
+  Close: "Đóng",
+  Cancel: "Hủy",
+  Agree: "Đồng ý",
   Preferences: "Tùy chọn",
   "Customize your dashboard layout preferences.":
     "Tùy chỉnh tùy chọn bố cục bảng điều khiển của bạn.",
@@ -47,10 +108,19 @@ export const vi: Dictionary = {
   "LLM Recording": "Ghi LLM",
   "AI & Tools": "AI và công cụ",
   LLM: "LLM",
-  Agent: "Agent",
-  Skill: "Skill",
+  Agent: "Tác nhân",
+  Skill: "Kỹ năng",
   Tools: "Công cụ",
   MCP: "MCP",
+  Guardrails: "Biện pháp bảo vệ",
+  "Interception Rules": "Quy tắc chặn",
+  "Asset Interception": "Chặn tài sản",
+  "Approval Records": "Lịch sử phê duyệt",
+  Administration: "Quản trị",
+  Notifications: "Thông báo",
+  "Chat bot": "Bot trò chuyện",
+  Logs: "Nhật ký",
+  "System Settings": "Cài đặt hệ thống",
   Profile: "Hồ sơ",
   "Sign out": "Đăng xuất",
   "System logs": "Nhật ký hệ thống",

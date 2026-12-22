@@ -1,4 +1,6 @@
 import { expect, test } from "vitest";
+import { accessCopy } from "../../apps/web/src/i18n/access.ts";
+import { destinations } from "../../apps/web/src/shell/destinations.tsx";
 import {
   applyAppearance,
   type Appearance,
@@ -250,8 +252,63 @@ test("browser languages fall back in order, matching full tags then base languag
   expect(resolveLocale(null, [])).toBe("en");
 });
 
+test.each(LOCALES.filter(({ code }) => code !== "en"))(
+  "$code localizes first run and navigation",
+  ({ code }) => {
+    const access = [
+      ...Object.values(accessCopy),
+      "Set initial password",
+      "Setup token",
+      "Enter the setup token",
+      "New password",
+      "At least 12 characters",
+      "Confirm password",
+      "Enter the password again",
+      "Set password and sign in",
+      "Enter the setup token.",
+      "Use at least 12 characters.",
+      "The passwords do not match.",
+      "That setup token was rejected. Check the token and try again.",
+      "The service rejected that password. Check the length and try again.",
+      "The service is unavailable. Try again.",
+      "Checking access",
+      "Checking installation state",
+      "Cannot confirm initialization state",
+      "Service unavailable",
+      "Retry",
+      "Sign in",
+      "Username",
+      "Password",
+      "Enter your password",
+      "Sign-in failed. Check the password and try again.",
+      "Sign-in did not finish. Try again.",
+      "Cannot reach the service to check sign-in status.",
+      "You are signed out.",
+      "I have read and agree to",
+      "Terms of Use",
+      "Terms of Use text",
+      "Provisional copy, pending approval",
+      "Close",
+      "Cancel",
+      "Agree",
+    ];
+    const navigation = new Set(destinations.flatMap(({ group, label }) => [group, label]));
+    // Acronyms and cognates can legitimately have the same spelling as in English.
+    const unchanged = new Set(["MCP", "LLM"]);
+    if (["es", "fr", "pt-BR"].includes(code)) unchanged.add("Chat");
+    if (code === "fr") unchanged.add("Agent").add("Administration").add("Notifications");
+    for (const key of [...access, ...navigation, "System logs"]) {
+      const value = translate(code, key);
+      expect(value.trim(), key).not.toBe("");
+      if (!unchanged.has(key)) expect(value, key).not.toBe(key);
+    }
+    expect(translate(code, "Logs")).not.toBe(translate(code, "System logs"));
+  },
+);
+
 test("missing strings fall back to English and placeholders interpolate", () => {
-  expect(translate("fr", "Service unavailable")).toBe("Service unavailable");
+  expect(translate("fr", "Service unavailable")).toBe("Service indisponible");
+  expect(translate("fr", "Missing translation")).toBe("Missing translation");
   expect(translate("fr", "{count} lines", { count: 3 })).toBe("3 lignes");
   expect(translate("en", "{count} lines", { count: 3 })).toBe("3 lines");
   expect(translate("fr", "{count} lines", {})).toBe("{count} lignes");

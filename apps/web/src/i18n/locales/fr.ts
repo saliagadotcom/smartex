@@ -1,6 +1,68 @@
+import { accessCopy } from "../access.ts";
 import type { Dictionary } from "../dictionary.ts";
 
 export const fr: Dictionary = {
+  "Set initial password": "Définir le mot de passe initial",
+  [accessCopy.setup]:
+    "Vous utilisez SmartEx pour la première fois ? Saisissez le jeton de configuration, puis choisissez un mot de passe d’au moins 12 caractères.",
+  "Setup token": "Jeton de configuration",
+  "Enter the setup token": "Saisissez le jeton",
+  "New password": "Nouveau mot de passe",
+  "At least 12 characters": "Au moins 12 caractères",
+  "Confirm password": "Confirmer le mot de passe",
+  "Enter the password again": "Ressaisissez le mot de passe",
+  "Set password and sign in": "Définir le mot de passe et se connecter",
+  [accessCopy.hint]:
+    "Cette installation ne se configure qu’une fois. Copiez le jeton depuis le fichier privé dont le chemin s’affiche dans le terminal de l’API. Le jeton ne figure jamais dans les journaux. SmartEx ne stocke aucun mot de passe en clair.",
+  "Enter the setup token.": "Saisissez le jeton de configuration.",
+  "Use at least 12 characters.": "Utilisez au moins 12 caractères.",
+  "The passwords do not match.": "Les mots de passe ne correspondent pas.",
+  "That setup token was rejected. Check the token and try again.":
+    "Jeton de configuration refusé. Vérifiez le jeton et réessayez.",
+  "The service rejected that password. Check the length and try again.":
+    "Le service a refusé ce mot de passe. Vérifiez sa longueur et réessayez.",
+  "The service is unavailable. Try again.": "Le service est indisponible. Réessayez.",
+  "Checking access": "Vérification de l’accès",
+  [accessCopy.checking]:
+    "SmartEx vérifie l’état de l’installation. La configuration reste masquée tant que le service n’a pas confirmé cet état.",
+  "Checking installation state": "Vérification de l’état de l’installation",
+  "Cannot confirm initialization state": "Impossible de confirmer l’état d’initialisation",
+  [accessCopy.outage]:
+    "Le service ou la base de données est temporairement indisponible. Pour éviter d’écraser un mot de passe existant, la configuration reste inaccessible tant que SmartEx ne peut pas lire l’état de l’installation.",
+  "Service unavailable": "Service indisponible",
+  "Sign in": "Se connecter",
+  [accessCopy.welcome]:
+    "Bon retour ! Saisissez votre mot de passe pour continuer à utiliser SmartEx.",
+  Username: "Nom d’utilisateur",
+  Password: "Mot de passe",
+  "Enter your password": "Saisissez votre mot de passe",
+  "Sign-in failed. Check the password and try again.":
+    "Échec de la connexion. Vérifiez le mot de passe et réessayez.",
+  "Sign-in did not finish. Try again.": "La connexion n’a pas abouti. Réessayez.",
+  "Cannot reach the service to check sign-in status.":
+    "Impossible de joindre le service pour vérifier l’état de la connexion.",
+  "You are signed out.": "Votre session est fermée.",
+  [accessCopy.localExit]:
+    "Session fermée dans ce navigateur. Le serveur n’a pas confirmé la déconnexion.",
+  [accessCopy.agreement]: "J’ai lu et j’accepte les conditions d’utilisation",
+  "I have read and agree to": "J’ai lu et j’accepte les",
+  "Terms of Use": "Conditions d’utilisation",
+  "Terms of Use text": "Texte des conditions d’utilisation",
+  [accessCopy.review]:
+    "Version provisoire des conditions à examiner. Votre acceptation est enregistrée uniquement dans ce formulaire.",
+  [accessCopy.scope]:
+    "Ces conditions provisoires attendent l’approbation du propriétaire. Elles décrivent uniquement la gestion des accès à cette installation.",
+  [accessCopy.owner]:
+    "SmartEx fonctionne sur une seule installation avec un seul propriétaire. Le jeton de configuration prouve que vous contrôlez cette installation. Il est présenté une seule fois via un canal sécurisé réservé à l’opérateur.",
+  [accessCopy.password]:
+    "Le mot de passe du propriétaire est stocké sous forme de hachage à sens unique. SmartEx ne le réaffiche jamais et ne l’enregistre ni dans les journaux, ni dans les URL, ni dans les données analytiques, ni dans le stockage du navigateur.",
+  [accessCopy.signOut]:
+    "La déconnexion efface les données privées de la vue dans ce navigateur. Les choix d’apparence et de langue restent dans le navigateur et ne figurent pas dans les sauvegardes du serveur.",
+  [accessCopy.preview]:
+    "Remplacez ce texte par les conditions approuvées avant de demander leur acceptation au premier démarrage. Cet aperçu enregistre l’acceptation uniquement dans le formulaire.",
+  Close: "Fermer",
+  Cancel: "Annuler",
+  Agree: "Accepter",
   Preferences: "Préférences",
   "Customize your dashboard layout preferences.":
     "Personnalisez la disposition de votre tableau de bord.",
@@ -48,9 +110,18 @@ export const fr: Dictionary = {
   "AI & Tools": "IA et outils",
   LLM: "LLM",
   Agent: "Agent",
-  Skill: "Skill",
+  Skill: "Compétence",
   Tools: "Outils",
   MCP: "MCP",
+  Guardrails: "Garde-fous",
+  "Interception Rules": "Règles d’interception",
+  "Asset Interception": "Interception des actifs",
+  "Approval Records": "Historique des approbations",
+  Administration: "Administration",
+  Notifications: "Notifications",
+  "Chat bot": "Robot conversationnel",
+  Logs: "Journaux",
+  "System Settings": "Paramètres système",
   Profile: "Profil",
   "Sign out": "Se déconnecter",
   "System logs": "Journaux système",

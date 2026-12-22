@@ -1,5 +1,7 @@
 import { useCallback, useRef, useState, type FormEvent } from "react";
 import { Effect } from "effect";
+import { accessCopy } from "../i18n/access.ts";
+import { useI18n } from "../i18n/index.ts";
 import {
   Button,
   Checkbox,
@@ -41,7 +43,7 @@ const copy: Record<LoginProblem, string> = {
 
 const notices: Record<SignInNotice, string> = {
   signedOut: "You are signed out.",
-  localExit: "Signed out in this browser. The server did not confirm the sign-out.",
+  localExit: accessCopy.localExit,
 };
 
 type LoginFormProps = {
@@ -63,6 +65,7 @@ export function LoginForm({
   notice,
   onRetry,
 }: LoginFormProps) {
+  const { t } = useI18n();
   const [draft, setDraft] = useState<LoginDraft>({ password: "", termsAccepted: false });
   const [problem, setProblem] = useState<LoginProblem>();
   const [saving, setSaving] = useState(false);
@@ -92,62 +95,68 @@ export function LoginForm({
   };
 
   return (
-    <FirstRunFrame
-      title="Sign in"
-      description="Welcome back. Enter your password to continue using SmartEx."
-    >
+    <FirstRunFrame title={t("Sign in")} description={t(accessCopy.welcome)}>
       <form noValidate onSubmit={submit} className="grid gap-4">
         {notice !== undefined && (
           <p role="status" className="text-sm text-muted-foreground">
-            {notices[notice]}
+            {t(notices[notice])}
           </p>
         )}
         <Field>
-          <Label htmlFor="account">Username</Label>
-          <Input id="account" readOnly value={account} aria-readonly="true" />
+          <Label htmlFor="account">{t("Username")}</Label>
+          <Input
+            id="account"
+            readOnly
+            value={account}
+            aria-readonly="true"
+            className="bg-muted dark:bg-muted"
+          />
         </Field>
         <Field>
-          <Label htmlFor="password">Password</Label>
+          <Label htmlFor="password">{t("Password")}</Label>
           <Input
             id="password"
             ref={password}
             type="password"
             autoFocus
             autoComplete="current-password"
-            placeholder="Enter your password"
+            placeholder={t("Enter your password")}
             value={draft.password}
             onChange={(event) => setDraft({ ...draft, password: event.target.value })}
             aria-invalid={problem === "rejected" || undefined}
             aria-describedby={problem === undefined ? undefined : "login-problem"}
           />
         </Field>
-        <div className="flex items-center gap-2 text-sm">
+        <div className="flex items-start gap-2 text-sm">
           <Checkbox
             id="terms"
-            aria-label="I have read and agree to the Terms of Use"
+            className="mt-0.5 shrink-0"
+            aria-label={t(accessCopy.agreement)}
             checked={draft.termsAccepted}
             onCheckedChange={(checked) => setDraft({ ...draft, termsAccepted: checked === true })}
           />
-          <Label htmlFor="terms" className="font-normal text-muted-foreground">
-            I have read and agree to
-          </Label>
-          <TermsDialog onAgree={() => setDraft({ ...draft, termsAccepted: true })} />
+          <div>
+            <Label htmlFor="terms" className="inline font-normal text-muted-foreground">
+              {t("I have read and agree to")}
+            </Label>{" "}
+            <TermsDialog onAgree={() => setDraft({ ...draft, termsAccepted: true })} />
+          </div>
         </div>
         {connectionFailed && (
           <div className="grid gap-2">
-            <FieldError>Cannot reach the service to check sign-in status.</FieldError>
+            <FieldError>{t("Cannot reach the service to check sign-in status.")}</FieldError>
             <Button type="button" variant="outline" onClick={onRetry}>
-              Retry
+              {t("Retry")}
             </Button>
           </div>
         )}
-        {problem !== undefined && <FieldError id="login-problem">{copy[problem]}</FieldError>}
+        {problem !== undefined && <FieldError id="login-problem">{t(copy[problem])}</FieldError>}
         <Button
           type="submit"
           busy={saving}
           disabled={connectionFailed || !loginSubmittable(draft, saving)}
         >
-          Sign in
+          {t("Sign in")}
         </Button>
         <ProvisionalNotice />
       </form>
@@ -160,6 +169,7 @@ export function LoginForm({
  * fits, and the position is measured again on every opening.
  */
 function TermsDialog({ onAgree }: { readonly onAgree: () => void }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [atEnd, setAtEnd] = useState(false);
   const text = useRef<HTMLDivElement>(null);
@@ -172,51 +182,38 @@ function TermsDialog({ onAgree }: { readonly onAgree: () => void }) {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button type="button" variant="link" size="sm" className="h-auto px-0 font-medium">
-          Terms of Use
+        <Button
+          type="button"
+          variant="link"
+          size="sm"
+          className="inline h-auto px-0 font-medium whitespace-normal"
+        >
+          {t("Terms of Use")}
         </Button>
       </DialogTrigger>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md" closeLabel={t("Close")}>
         <DialogHeader>
-          <DialogTitle>Terms of Use</DialogTitle>
-          <DialogDescription>
-            Provisional terms text for review. Agreeing records the acknowledgement in this form
-            only.
-          </DialogDescription>
+          <DialogTitle>{t("Terms of Use")}</DialogTitle>
+          <DialogDescription>{t(accessCopy.review)}</DialogDescription>
         </DialogHeader>
         <div
           ref={measure}
           tabIndex={0}
           role="region"
-          aria-label="Terms of Use text"
+          aria-label={t("Terms of Use text")}
           onScroll={(event) => setAtEnd(termsEndReached(event.currentTarget))}
           className="max-h-56 overflow-y-auto rounded-md border p-3 text-sm leading-relaxed text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
         >
-          <p>
-            These terms are provisional and awaiting owner approval. They describe how this
-            installation handles access and nothing more.
-          </p>
-          <p className="mt-3">
-            SmartEx runs on one installation with one owner. The setup token proves control of that
-            installation and is shown once, through a protected operator channel.
-          </p>
-          <p className="mt-3">
-            The owner password is stored as a one-way hash. SmartEx never shows it again and never
-            writes it to logs, URLs, analytics or browser storage.
-          </p>
-          <p className="mt-3">
-            Signing out clears private view state in this browser. Appearance and language choices
-            stay local to the browser and are not part of a server backup.
-          </p>
-          <p className="mt-3">
-            Replace this text with approved terms before first-run acceptance. This preview records
-            the acknowledgement in the form only.
-          </p>
+          <p>{t(accessCopy.scope)}</p>
+          <p className="mt-3">{t(accessCopy.owner)}</p>
+          <p className="mt-3">{t(accessCopy.password)}</p>
+          <p className="mt-3">{t(accessCopy.signOut)}</p>
+          <p className="mt-3">{t(accessCopy.preview)}</p>
         </div>
         <DialogFooter>
           <DialogClose asChild>
             <Button type="button" variant="outline">
-              Cancel
+              {t("Cancel")}
             </Button>
           </DialogClose>
           <Button
@@ -227,7 +224,7 @@ function TermsDialog({ onAgree }: { readonly onAgree: () => void }) {
               setOpen(false);
             }}
           >
-            Agree
+            {t("Agree")}
           </Button>
         </DialogFooter>
       </DialogContent>

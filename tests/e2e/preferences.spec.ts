@@ -58,6 +58,43 @@ async function openPreferences(page: Page) {
   return page.getByRole("dialog", { name: /Préférences|Preferences/ });
 }
 
+test("navigation density and preference sizing match the reviewed layouts", async ({ page }) => {
+  await script(page);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/?destination=logs");
+  const nav = sidebar(page);
+  const context = nav.getByRole("button", { name: /All companies/ });
+  await context.click();
+  const current = page.getByRole("dialog", { name: "All companies" }).getByRole("button");
+  await expect(current).toHaveAttribute("aria-current", "true");
+  await current.click();
+  await expect(context).toBeFocused();
+  await page.mouse.move(600, 50);
+  const toggle = page.getByRole("button", { name: "Toggle navigation" });
+  // Compare the icon column without platform-specific text rasterization.
+  await expect(page).toHaveScreenshot("navigation.png", {
+    clip: { x: 17, y: 52, width: 32, height: 830 },
+    mask: [nav.getByRole("navigation").getByRole("button")],
+  });
+  await toggle.click();
+  await expect(nav).toHaveScreenshot("rail.png", { maxDiffPixels: 150 });
+  await toggle.click();
+  const panel = await openPreferences(page);
+  await expect(panel.getByRole("combobox", { name: "Language" })).toBeFocused();
+  await expect(panel.getByRole("combobox").first()).toHaveCSS("height", "28px");
+  await expect(panel.getByRole("radio").first()).toHaveCSS("height", "28px");
+  await panel.getByRole("combobox", { name: "Language" }).click();
+  await page.getByRole("option", { name: "Français" }).click();
+  await expect(page.getByRole("heading", { name: "Journaux système" })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("banner").getByRole("button").first().click();
+  await expect(drawer(page)).toBeVisible();
+  await expect(page).toHaveScreenshot("drawer.png", {
+    clip: { x: 8, y: 48, width: 32, height: 796 },
+    mask: [drawer(page).getByRole("navigation").getByRole("button")],
+  });
+});
+
 test("saved appearance and language reach the document before the app module runs", async ({
   page,
 }, info) => {

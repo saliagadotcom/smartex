@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { Effect } from "effect";
+import { accessCopy } from "../i18n/access.ts";
+import { useI18n } from "../i18n/index.ts";
 import { Button, FieldError, FirstRunFrame, Spinner } from "../ui/index.ts";
 import type { AccessClient } from "./client.ts";
 import { endSession, readStatus } from "./commands.ts";
@@ -97,14 +99,12 @@ export function AccessScreen({ entry, client, renderSignedIn, onRouteChange }: A
 }
 
 function CheckingView() {
+  const { t } = useI18n();
   return (
-    <FirstRunFrame
-      title="Checking access"
-      description="SmartEx is reading the installation state. Setup stays hidden until the service confirms it."
-    >
+    <FirstRunFrame title={t("Checking access")} description={t(accessCopy.checking)}>
       <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
-        <Spinner label="Checking installation state" />
-        <span>Checking installation state…</span>
+        <Spinner label={t("Checking installation state")} />
+        <span>{t("Checking installation state")}…</span>
       </div>
       <ProvisionalNotice />
     </FirstRunFrame>
@@ -112,14 +112,15 @@ function CheckingView() {
 }
 
 function OutageView({ onRetry }: { readonly onRetry: () => void }) {
+  const { t } = useI18n();
   return (
     <FirstRunFrame
-      title="Cannot confirm initialization state"
-      description="The service or database is temporarily unavailable. Setup stays closed until SmartEx can read the installation state, so an existing password is never overwritten."
+      title={t("Cannot confirm initialization state")}
+      description={t(accessCopy.outage)}
     >
       <div className="grid gap-4">
-        <FieldError className="text-center">Service unavailable</FieldError>
-        <Button onClick={onRetry}>Retry</Button>
+        <FieldError className="text-center">{t("Service unavailable")}</FieldError>
+        <Button onClick={onRetry}>{t("Retry")}</Button>
         <ProvisionalNotice />
       </div>
     </FirstRunFrame>

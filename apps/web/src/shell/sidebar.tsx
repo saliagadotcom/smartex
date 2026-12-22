@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ChevronDownIcon,
+  ChevronsUpDownIcon,
+  CheckIcon,
   EllipsisVerticalIcon,
   LogOutIcon,
   SettingsIcon,
@@ -71,13 +73,10 @@ function Sidebar({
         <Context context={context} rail={rail} />
       </div>
       <nav aria-label={t("Destinations")} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {groups.map((group, index) => {
+        {groups.map((group) => {
           const open = rail || !closedGroups.includes(group.group);
           return (
-            <div key={group.group} className="flex flex-col py-1">
-              {index > 0 && rail ? (
-                <div aria-hidden className="mx-auto my-1 h-px w-6 bg-sidebar-border" />
-              ) : null}
+            <div key={group.group} className="flex flex-col py-2">
               {rail ? null : (
                 <button
                   type="button"
@@ -96,7 +95,7 @@ function Sidebar({
                 </button>
               )}
               {open ? (
-                <ul className={cn("flex flex-col", rail ? "items-center gap-1" : "gap-0.5")}>
+                <ul className={cn("flex flex-col", rail && "items-center")}>
                   {group.destinations.map((destination) => (
                     <li key={destination.id} className={cn(!rail && "w-full")}>
                       <DestinationLink
@@ -131,7 +130,10 @@ function Brand({ brand, rail }: { brand: ShellProps["brand"]; rail: boolean }) {
     <div className={cn("flex h-8 items-center gap-2 px-2", rail && "justify-center px-0")}>
       <span
         aria-hidden
-        className="flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-md [&_svg]:size-5"
+        className={cn(
+          "flex shrink-0 items-center justify-center [&_svg]:size-5",
+          rail ? "size-8" : "size-10",
+        )}
       >
         {brand.mark ?? <span className="text-sm font-semibold">{brand.name.slice(0, 1)}</span>}
       </span>
@@ -143,30 +145,45 @@ function Brand({ brand, rail }: { brand: ShellProps["brand"]; rail: boolean }) {
 }
 
 function Context({ context, rail }: { context: ShellProps["context"]; rail: boolean }) {
-  if (rail) {
-    return (
-      <div className="flex size-8 items-center justify-center rounded-md border bg-background text-muted-foreground [&_svg]:size-4">
-        <span aria-hidden>{context.icon}</span>
-        <span className="sr-only">{context.label}</span>
-      </div>
-    );
-  }
+  const [open, setOpen] = useState(false);
   return (
-    <div
-      data-slot="shell-context"
-      className="flex items-center gap-2 rounded-lg border bg-background p-2"
-    >
-      <span
-        aria-hidden
-        className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground [&_svg]:size-4"
-      >
-        {context.icon}
-      </span>
-      <span className="grid min-w-0 leading-tight">
-        <span className="truncate text-sm font-medium">{context.label}</span>
-        <span className="truncate text-xs text-muted-foreground">{context.detail}</span>
-      </span>
-    </div>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          data-slot="shell-context"
+          className={cn(
+            "flex h-12 items-center gap-2 rounded-md p-2 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring data-[state=open]:bg-sidebar-accent",
+            rail && "size-8 p-0",
+          )}
+        >
+          <span
+            aria-hidden
+            className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent [&_svg]:size-4"
+          >
+            {context.icon}
+          </span>
+          <span className={cn("grid min-w-0 leading-tight", rail && "sr-only")}>
+            <span className="truncate text-sm font-medium">{context.label}</span>
+            <span className="truncate text-xs text-muted-foreground">{context.detail}</span>
+          </span>
+          {!rail && (
+            <ChevronsUpDownIcon aria-hidden className="ml-auto size-4 shrink-0 opacity-60" />
+          )}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent aria-label={context.label} align="start" className="w-56 p-1">
+        <button
+          type="button"
+          aria-current="true"
+          onClick={() => setOpen(false)}
+          className="flex h-8 items-center gap-2 rounded-md px-2 text-sm hover:bg-accent focus-visible:bg-accent"
+        >
+          {context.label}
+          <CheckIcon aria-hidden className="ml-auto size-4" />
+        </button>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -192,7 +209,7 @@ function DestinationLink({
         if (!destination.disabled) onSelect(destination);
       }}
       className={cn(
-        "flex h-9 items-center gap-2 rounded-md px-2 text-sm transition-colors outline-none",
+        "flex h-8 items-center gap-2 rounded-md px-2 text-sm transition-colors outline-none",
         "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring",
         rail && "size-8 justify-center px-0",
         active && "bg-sidebar-accent font-medium text-sidebar-accent-foreground",
@@ -237,7 +254,9 @@ function Profile({
   // The menu and the preference panel share one popover, so focus has to move
   // into the panel after the menu button is replaced.
   useEffect(() => {
-    if (open && view === "preferences") panel.current?.focus();
+    if (open && view === "preferences") {
+      (panel.current?.querySelector<HTMLElement>('[role="combobox"]') ?? panel.current)?.focus();
+    }
   }, [open, view]);
 
   return (
@@ -253,7 +272,7 @@ function Profile({
           type="button"
           aria-label={rail ? `${account.name} ${t("Profile")}` : undefined}
           className={cn(
-            "flex w-full items-center gap-2 rounded-md p-1.5 text-left transition-colors outline-none",
+            "flex h-12 w-full items-center gap-2 rounded-md p-2 text-left transition-colors outline-none",
             "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring",
             "data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground",
             rail && "size-8 justify-center p-0",
@@ -261,7 +280,7 @@ function Profile({
         >
           <span
             aria-hidden
-            className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"
+            className="flex size-8 shrink-0 items-center justify-center rounded-full border bg-muted text-muted-foreground"
           >
             <UserRoundIcon className="size-4" />
           </span>
@@ -284,7 +303,7 @@ function Profile({
         align={overlay ? "center" : "end"}
         // The trigger sits inside the card's footer inset, so the desktop panel
         // adds that inset and border to clear the sidebar.
-        sideOffset={overlay ? 8 : 16}
+        sideOffset={16}
         className={cn(
           "outline-none",
           view === "menu" ? "w-56 gap-0.5 p-1" : "max-h-[70dvh] w-72 overflow-y-auto p-0",

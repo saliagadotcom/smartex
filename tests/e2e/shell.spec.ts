@@ -115,7 +115,7 @@ test("groups fold independently of the icon rail and stay closed after reload", 
 }) => {
   await openDesktop(page);
   const nav = sidebar(page);
-  const group = nav.getByRole("button", { name: "Engagements" });
+  const group = nav.getByRole("button", { name: "Engagements", exact: true });
   await expect(group).toHaveAttribute("aria-expanded", "true");
   await group.click();
   await expect(group).toHaveAttribute("aria-expanded", "false");
@@ -123,7 +123,7 @@ test("groups fold independently of the icon rail and stay closed after reload", 
 
   await page.keyboard.press("ControlOrMeta+b");
   await expect(nav.getByRole("link", { name: "Tasks" })).toBeVisible();
-  await expect(nav.getByRole("button", { name: "Engagements" })).toHaveCount(0);
+  await expect(group).toHaveCount(0);
 
   await page.keyboard.press("ControlOrMeta+b");
   await expect(nav.getByRole("link", { name: "Tasks" })).toBeHidden();

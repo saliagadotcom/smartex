@@ -1,5 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { Effect } from "effect";
+import { accessCopy } from "../i18n/access.ts";
+import { useI18n } from "../i18n/index.ts";
 import { Button, Field, FieldError, FirstRunFrame, Input, Label } from "../ui/index.ts";
 import type { AccessClient } from "./client.ts";
 import { submitSetup } from "./commands.ts";
@@ -32,6 +34,7 @@ type SetupFormProps = {
 
 /** The confirmed fresh installation: token, new password, confirmation, submit. */
 export function SetupForm({ client, nextRequest, onEvent }: SetupFormProps) {
+  const { t } = useI18n();
   const [draft, setDraft] = useState<SetupDraft>(empty);
   const [problem, setProblem] = useState<SetupProblem>();
   const [saving, setSaving] = useState(false);
@@ -88,20 +91,17 @@ export function SetupForm({ client, nextRequest, onEvent }: SetupFormProps) {
           : undefined;
 
   return (
-    <FirstRunFrame
-      title="Set initial password"
-      description="First time using SmartEx? Enter the setup token from your operator, then choose a password of at least 12 characters."
-    >
+    <FirstRunFrame title={t("Set initial password")} description={t(accessCopy.setup)}>
       <form noValidate onSubmit={submit} className="grid gap-4">
         <Field>
-          <Label htmlFor="setup-token">Setup token</Label>
+          <Label htmlFor="setup-token">{t("Setup token")}</Label>
           <Input
             id="setup-token"
             ref={token}
             autoFocus
             autoComplete="off"
             spellCheck={false}
-            placeholder="Enter the setup token"
+            placeholder={t("Enter the setup token")}
             value={draft.token}
             onChange={(event) => setDraft({ ...draft, token: event.target.value })}
             aria-invalid={invalid === "token" || undefined}
@@ -109,13 +109,13 @@ export function SetupForm({ client, nextRequest, onEvent }: SetupFormProps) {
           />
         </Field>
         <Field>
-          <Label htmlFor="setup-password">New password</Label>
+          <Label htmlFor="setup-password">{t("New password")}</Label>
           <Input
             id="setup-password"
             ref={password}
             type="password"
             autoComplete="new-password"
-            placeholder="At least 12 characters"
+            placeholder={t("At least 12 characters")}
             value={draft.password}
             onChange={(event) => setDraft({ ...draft, password: event.target.value })}
             aria-invalid={invalid === "password" || undefined}
@@ -123,26 +123,30 @@ export function SetupForm({ client, nextRequest, onEvent }: SetupFormProps) {
           />
         </Field>
         <Field>
-          <Label htmlFor="setup-confirmation">Confirm password</Label>
+          <Label htmlFor="setup-confirmation">{t("Confirm password")}</Label>
           <Input
             id="setup-confirmation"
             ref={confirmation}
             type="password"
             autoComplete="new-password"
-            placeholder="Enter the password again"
+            placeholder={t("Enter the password again")}
             value={draft.confirmation}
             onChange={(event) => setDraft({ ...draft, confirmation: event.target.value })}
             aria-invalid={invalid === "confirmation" || undefined}
             aria-describedby={problem === undefined ? undefined : "setup-problem"}
           />
         </Field>
-        {problem !== undefined && <FieldError id="setup-problem">{copy[problem]}</FieldError>}
-        <Button type="submit" busy={saving} disabled={!setupSubmittable(draft, saving)}>
-          Set password and sign in
+        {problem !== undefined && <FieldError id="setup-problem">{t(copy[problem])}</FieldError>}
+        <Button
+          className="h-auto min-h-8 whitespace-normal"
+          type="submit"
+          busy={saving}
+          disabled={!setupSubmittable(draft, saving)}
+        >
+          {t("Set password and sign in")}
         </Button>
         <p className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
-          Setup runs once for this installation. The setup token arrives through a protected
-          operator channel, never ordinary logs. SmartEx stores no plaintext password.
+          {t(accessCopy.hint)}
         </p>
         <ProvisionalNotice />
       </form>

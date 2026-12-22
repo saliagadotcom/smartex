@@ -1,6 +1,68 @@
+import { accessCopy } from "../access.ts";
 import type { Dictionary } from "../dictionary.ts";
 
 export const es: Dictionary = {
+  "Set initial password": "Establecer contraseña inicial",
+  [accessCopy.setup]:
+    "¿Es la primera vez que usas SmartEx? Introduce el token de configuración y elige una contraseña de al menos 12 caracteres.",
+  "Setup token": "Token de configuración",
+  "Enter the setup token": "Introduce el token",
+  "New password": "Nueva contraseña",
+  "At least 12 characters": "Al menos 12 caracteres",
+  "Confirm password": "Confirmar contraseña",
+  "Enter the password again": "Repite la contraseña",
+  "Set password and sign in": "Establecer contraseña e iniciar sesión",
+  [accessCopy.hint]:
+    "Esta instalación se configura una sola vez. Copia el token del archivo privado cuya ruta aparece en la terminal de la API. El token nunca aparece en los registros. SmartEx no almacena contraseñas en texto plano.",
+  "Enter the setup token.": "Introduce el token de configuración.",
+  "Use at least 12 characters.": "Usa al menos 12 caracteres.",
+  "The passwords do not match.": "Las contraseñas no coinciden.",
+  "That setup token was rejected. Check the token and try again.":
+    "Se rechazó el token de configuración. Compruébalo e inténtalo de nuevo.",
+  "The service rejected that password. Check the length and try again.":
+    "El servicio rechazó la contraseña. Comprueba su longitud e inténtalo de nuevo.",
+  "The service is unavailable. Try again.": "El servicio no está disponible. Inténtalo de nuevo.",
+  "Checking access": "Comprobando el acceso",
+  [accessCopy.checking]:
+    "SmartEx está consultando el estado de la instalación. La configuración permanece oculta hasta que el servicio confirme el estado.",
+  "Checking installation state": "Comprobando el estado de la instalación",
+  "Cannot confirm initialization state": "No se puede confirmar el estado de inicialización",
+  [accessCopy.outage]:
+    "El servicio o la base de datos no están disponibles temporalmente. Para evitar sobrescribir una contraseña existente, la configuración permanecerá bloqueada hasta que SmartEx pueda consultar el estado de la instalación.",
+  "Service unavailable": "Servicio no disponible",
+  "Sign in": "Iniciar sesión",
+  [accessCopy.welcome]:
+    "Te damos la bienvenida de nuevo. Introduce tu contraseña para seguir usando SmartEx.",
+  Username: "Nombre de usuario",
+  Password: "Contraseña",
+  "Enter your password": "Introduce tu contraseña",
+  "Sign-in failed. Check the password and try again.":
+    "Error al iniciar sesión. Comprueba la contraseña e inténtalo de nuevo.",
+  "Sign-in did not finish. Try again.": "No se completó el inicio de sesión. Inténtalo de nuevo.",
+  "Cannot reach the service to check sign-in status.":
+    "No se puede contactar con el servicio para comprobar el estado de la sesión.",
+  "You are signed out.": "Has cerrado sesión.",
+  [accessCopy.localExit]:
+    "Se cerró la sesión en este navegador. El servidor no confirmó el cierre de sesión.",
+  [accessCopy.agreement]: "He leído y acepto las condiciones de uso",
+  "I have read and agree to": "He leído y acepto las",
+  "Terms of Use": "Condiciones de uso",
+  "Terms of Use text": "Texto de las condiciones de uso",
+  [accessCopy.review]:
+    "Condiciones provisionales para revisión. La aceptación se registra solo en este formulario.",
+  [accessCopy.scope]:
+    "Estas condiciones son provisionales y están pendientes de aprobación por parte del propietario. Solo describen cómo se gestiona el acceso a esta instalación.",
+  [accessCopy.owner]:
+    "SmartEx funciona en una sola instalación con un único propietario. El token de configuración demuestra el control de la instalación y se muestra una sola vez a través de un canal protegido del operador.",
+  [accessCopy.password]:
+    "La contraseña del propietario se almacena como un hash unidireccional. SmartEx nunca vuelve a mostrarla ni la guarda en registros, URL, datos de análisis o almacenamiento del navegador.",
+  [accessCopy.signOut]:
+    "Al cerrar sesión se borra el estado privado de la vista en este navegador. Las preferencias de apariencia e idioma permanecen en el navegador y no se incluyen en las copias de seguridad del servidor.",
+  [accessCopy.preview]:
+    "Sustituye este texto por las condiciones aprobadas antes de solicitar su aceptación en el primer inicio. Esta vista previa solo registra la aceptación en el formulario.",
+  Close: "Cerrar",
+  Cancel: "Cancelar",
+  Agree: "Aceptar",
   Preferences: "Preferencias",
   "Customize your dashboard layout preferences.":
     "Personaliza las preferencias del diseño del panel.",
@@ -48,9 +110,18 @@ export const es: Dictionary = {
   "AI & Tools": "IA y herramientas",
   LLM: "LLM",
   Agent: "Agente",
-  Skill: "Skill",
+  Skill: "Habilidad",
   Tools: "Herramientas",
   MCP: "MCP",
+  Guardrails: "Salvaguardas",
+  "Interception Rules": "Reglas de interceptación",
+  "Asset Interception": "Interceptación de activos",
+  "Approval Records": "Historial de aprobaciones",
+  Administration: "Administración",
+  Notifications: "Notificaciones",
+  "Chat bot": "Bot de chat",
+  Logs: "Registros",
+  "System Settings": "Configuración del sistema",
   Profile: "Perfil",
   "Sign out": "Cerrar sesión",
   "System logs": "Registros del sistema",

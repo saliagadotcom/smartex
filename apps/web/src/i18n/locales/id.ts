@@ -1,6 +1,68 @@
+import { accessCopy } from "../access.ts";
 import type { Dictionary } from "../dictionary.ts";
 
 export const id: Dictionary = {
+  "Set initial password": "Tetapkan kata sandi awal",
+  [accessCopy.setup]:
+    "Baru pertama kali menggunakan SmartEx? Masukkan token penyiapan, lalu pilih kata sandi sepanjang minimal 12 karakter.",
+  "Setup token": "Token penyiapan",
+  "Enter the setup token": "Masukkan token penyiapan",
+  "New password": "Kata sandi baru",
+  "At least 12 characters": "Minimal 12 karakter",
+  "Confirm password": "Konfirmasi kata sandi",
+  "Enter the password again": "Masukkan ulang kata sandi",
+  "Set password and sign in": "Tetapkan kata sandi dan masuk",
+  [accessCopy.hint]:
+    "Penyiapan hanya dilakukan sekali untuk instalasi ini. Salin token dari berkas pribadi di lokasi yang ditampilkan di terminal API. Token tidak pernah muncul di log. SmartEx tidak menyimpan kata sandi dalam bentuk teks biasa.",
+  "Enter the setup token.": "Masukkan token penyiapan.",
+  "Use at least 12 characters.": "Gunakan minimal 12 karakter.",
+  "The passwords do not match.": "Kata sandi tidak cocok.",
+  "That setup token was rejected. Check the token and try again.":
+    "Token penyiapan ditolak. Periksa token dan coba lagi.",
+  "The service rejected that password. Check the length and try again.":
+    "Layanan menolak kata sandi tersebut. Periksa panjangnya dan coba lagi.",
+  "The service is unavailable. Try again.": "Layanan tidak tersedia. Coba lagi.",
+  "Checking access": "Memeriksa akses",
+  [accessCopy.checking]:
+    "SmartEx sedang membaca status instalasi. Penyiapan tetap tersembunyi hingga layanan mengonfirmasi status tersebut.",
+  "Checking installation state": "Memeriksa status instalasi",
+  "Cannot confirm initialization state": "Tidak dapat mengonfirmasi status inisialisasi",
+  [accessCopy.outage]:
+    "Layanan atau basis data untuk sementara tidak tersedia. Agar kata sandi yang ada tidak tertimpa, penyiapan tetap ditutup hingga SmartEx dapat membaca status instalasi.",
+  "Service unavailable": "Layanan tidak tersedia",
+  "Sign in": "Masuk",
+  [accessCopy.welcome]:
+    "Selamat datang kembali. Masukkan kata sandi untuk melanjutkan penggunaan SmartEx.",
+  Username: "Nama pengguna",
+  Password: "Kata sandi",
+  "Enter your password": "Masukkan kata sandi Anda",
+  "Sign-in failed. Check the password and try again.":
+    "Gagal masuk. Periksa kata sandi dan coba lagi.",
+  "Sign-in did not finish. Try again.": "Proses masuk belum selesai. Coba lagi.",
+  "Cannot reach the service to check sign-in status.":
+    "Tidak dapat menghubungi layanan untuk memeriksa status masuk.",
+  "You are signed out.": "Anda telah keluar.",
+  [accessCopy.localExit]:
+    "Anda telah keluar di peramban ini. Server tidak mengonfirmasi bahwa Anda telah keluar.",
+  [accessCopy.agreement]: "Saya telah membaca dan menyetujui Ketentuan Penggunaan",
+  "I have read and agree to": "Saya telah membaca dan menyetujui",
+  "Terms of Use": "Ketentuan Penggunaan",
+  "Terms of Use text": "Teks Ketentuan Penggunaan",
+  [accessCopy.review]:
+    "Ketentuan sementara untuk ditinjau. Persetujuan hanya dicatat dalam formulir ini.",
+  [accessCopy.scope]:
+    "Ketentuan ini bersifat sementara dan menunggu persetujuan pemilik. Isinya hanya menjelaskan cara instalasi ini mengelola akses.",
+  [accessCopy.owner]:
+    "SmartEx berjalan pada satu instalasi dengan satu pemilik. Token penyiapan membuktikan kendali atas instalasi tersebut dan hanya ditampilkan sekali melalui saluran operator yang terlindungi.",
+  [accessCopy.password]:
+    "Kata sandi pemilik disimpan sebagai hash satu arah. SmartEx tidak pernah menampilkannya lagi atau menuliskannya ke log, URL, data analitik, maupun penyimpanan peramban.",
+  [accessCopy.signOut]:
+    "Saat Anda keluar, data tampilan pribadi di peramban ini dihapus. Pilihan tampilan dan bahasa tetap tersimpan di peramban saja dan tidak disertakan dalam cadangan server.",
+  [accessCopy.preview]:
+    "Ganti teks ini dengan ketentuan yang telah disetujui sebelum meminta persetujuan saat penggunaan pertama. Pratinjau ini hanya mencatat persetujuan dalam formulir.",
+  Close: "Tutup",
+  Cancel: "Batal",
+  Agree: "Setuju",
   Preferences: "Preferensi",
   "Customize your dashboard layout preferences.": "Sesuaikan preferensi tata letak dasbor Anda.",
   Language: "Bahasa",
@@ -32,24 +94,33 @@ export const id: Dictionary = {
   "Every target in view": "Semua target dalam tampilan",
   Overview: "Ringkasan",
   Dashboard: "Dasbor",
-  Chat: "Chat",
-  Engagements: "Engagements",
+  Chat: "Obrolan",
+  Engagements: "Penugasan",
   Tasks: "Tugas",
   Findings: "Temuan",
   Assets: "Aset",
   "Asset Sync": "Sinkronisasi Aset",
-  Workspace: "Workspace",
+  Workspace: "Ruang kerja",
   Evidence: "Bukti",
   Traffic: "Lalu Lintas",
-  Browser: "Browser",
+  Browser: "Peramban",
   "Tool Execution": "Eksekusi Alat",
   "LLM Recording": "Perekaman LLM",
-  "AI & Tools": "AI & Tools",
+  "AI & Tools": "AI dan alat",
   LLM: "LLM",
   Agent: "Agen",
-  Skill: "Skill",
+  Skill: "Keterampilan",
   Tools: "Alat",
   MCP: "MCP",
+  Guardrails: "Pengaman",
+  "Interception Rules": "Aturan intersepsi",
+  "Asset Interception": "Intersepsi aset",
+  "Approval Records": "Riwayat persetujuan",
+  Administration: "Administrasi",
+  Notifications: "Notifikasi",
+  "Chat bot": "Bot obrolan",
+  Logs: "Log",
+  "System Settings": "Pengaturan sistem",
   Profile: "Profil",
   "Sign out": "Keluar",
   "System logs": "Log sistem",
