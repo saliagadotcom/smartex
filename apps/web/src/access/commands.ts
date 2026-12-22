@@ -35,7 +35,14 @@ export const submitSetup = (
         Effect.succeed<AccessEvent>({ _tag: "SetupRejected", request, reason: "proof" }),
       InvalidSetupInput: () =>
         Effect.succeed<AccessEvent>({ _tag: "SetupRejected", request, reason: "input" }),
-      AccessUnavailable: () => Effect.succeed<AccessEvent>({ _tag: "SetupUnavailable", request }),
+      AccessUnavailable: () =>
+        readStatus(client, request).pipe(
+          Effect.map((event): AccessEvent =>
+            event._tag === "StatusRead" && event.status._tag === "SetupRequired"
+              ? { _tag: "SetupUnavailable", request }
+              : event,
+          ),
+        ),
     }),
     Effect.catch(() => readStatus(client, request)),
   );

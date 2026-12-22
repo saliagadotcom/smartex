@@ -269,10 +269,21 @@ it.effect("setup failures keep the form and report an inline problem", () =>
     assert.strictEqual(setupFailure(rejection), "proof");
     assert.strictEqual(view(update({ request: 1, view: { _tag: "Setup" } }, rejection)), "Setup");
 
-    const unavailable = scripted({ setup: () => Effect.fail(new AccessUnavailable()) });
+    const unavailable = scripted({
+      setup: () => Effect.fail(new AccessUnavailable()),
+      status: () => Effect.succeed(setupRequired),
+    });
     const outage = yield* submitSetup(unavailable, 1, draft());
     assert.deepStrictEqual(outage, { _tag: "SetupUnavailable", request: 1 });
     assert.strictEqual(setupFailure(outage), "unavailable");
+  }),
+);
+
+it.effect("setup can commit before session creation fails, so recheck before retrying", () =>
+  Effect.gen(function* () {
+    const client = scripted({ setup: () => Effect.fail(new AccessUnavailable()) });
+    const outcome = yield* submitSetup(client, 1, draft());
+    assert.deepStrictEqual(outcome, { _tag: "StatusRead", request: 1, status: signedOut });
   }),
 );
 
