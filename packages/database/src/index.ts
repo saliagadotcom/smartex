@@ -4,6 +4,7 @@ import { Migrator, SqlClient } from "effect/sql";
 import type { Turn } from "@smartex/domain";
 
 export * from "./installation.ts";
+export * from "./session.ts";
 
 export const database = (port: number, name = "smartex") =>
   PgClient.layer({
@@ -44,6 +45,20 @@ export const migrate = Migrator.make({})({
           singleton boolean NOT NULL DEFAULT true,
           CONSTRAINT installation_singleton CHECK (singleton),
           CONSTRAINT installation_singleton_unique UNIQUE (singleton)
+        )
+      `;
+    }),
+    "003_sessions": Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        CREATE TABLE sessions (
+          digest text PRIMARY KEY,
+          owner_id uuid NOT NULL REFERENCES owners (id) ON DELETE CASCADE,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          expires_at timestamptz NOT NULL,
+          revoked_at timestamptz,
+          CONSTRAINT sessions_digest CHECK (digest ~ '^[0-9a-f]{64}$'),
+          CONSTRAINT sessions_expires_after_creation CHECK (expires_at > created_at)
         )
       `;
     }),
